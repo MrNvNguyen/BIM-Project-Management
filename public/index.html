@@ -425,6 +425,22 @@
     @keyframes slideUp { from { transform: translateX(-50%) translateY(20px); opacity: 0; } to { transform: translateX(-50%) translateY(0); opacity: 1; } }
     @keyframes cbFadeIn { from { opacity:0; transform:translateY(-6px); } to { opacity:1; transform:translateY(0); } }
     .input-field { width: 100%; border: 1px solid var(--shell-border); border-radius: 8px; padding: 8px 12px; font-size: 13px; outline: none; transition: border-color 0.2s; background: var(--shell-input-bg); color: var(--shell-text); }
+    /* Dashboard — Dự án sắp đến hạn: cuộn trong card */
+    #page-dashboard .dash-deadline-scroll {
+      max-height: 220px;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding-right: 2px;
+      scrollbar-gutter: stable;
+    }
+    #page-dashboard .dash-deadline-scroll::-webkit-scrollbar { width: 6px; }
+    #page-dashboard .dash-deadline-scroll::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.55); border-radius: 999px;
+    }
+    html[data-theme="dark"] #page-dashboard .dash-deadline-scroll::-webkit-scrollbar-thumb {
+      background: rgba(100, 116, 139, 0.7);
+    }
+
     /* Dashboard — Kế hoạch triển khai (lịch tháng) */
     #page-dashboard .dash-cal-filter {
       font-size: 11px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--shell-border);
@@ -3786,7 +3802,7 @@
                 <i class="fas fa-calendar-times text-red-500"></i>
               </div>
             </div>
-            <div id="projectDeadlineList" class="space-y-1.5">
+            <div id="projectDeadlineList" class="space-y-1.5 dash-deadline-scroll">
               <div class="text-xs text-gray-400 text-center py-2">Đang tải...</div>
             </div>
           </div>
@@ -9277,7 +9293,7 @@
 </div>
 
 <!-- Zoom prevention + chart resize handler -->
-<script src="/static/app.js?v=20261123e"></script>
+<script src="/static/app.js?v=20261130a"></script>
 <script src="/static/design-hstk.js?v=20261008h"></script>
 <script>
   // Lazy-load executive dashboard chỉ khi vào trang PMO

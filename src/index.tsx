@@ -9304,7 +9304,7 @@ app.get('/api/dashboard/stats', authMiddleware, async (c) => {
           AND date(p.end_date) <= date('now', '+30 days')
         GROUP BY p.id
         ORDER BY p.end_date ASC
-        LIMIT 5
+        LIMIT 30
       `).all(),
       db.prepare(`SELECT COUNT(*) as total_entries, SUM(amount) as total_amount FROM shared_costs WHERE year = ?`).bind(curYear).first(),
       db.prepare(`
