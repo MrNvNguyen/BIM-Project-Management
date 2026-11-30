@@ -347,6 +347,8 @@ function toast(message, type = 'success', duration = 3000) {
   document.body.appendChild(t)
   setTimeout(() => { t.style.animation = 'fadeOut 0.3s forwards'; setTimeout(() => t.remove(), 300) }, duration)
 }
+// Alias dùng ở birthday / assets / CSV — trước đây gọi showToast nhưng chỉ có toast()
+const showToast = toast
 
 // ================================================================
 // WEB PUSH NOTIFICATIONS — Service Worker + Web Push API
@@ -1579,28 +1581,40 @@ async function loadDashboard() {
 }
 
 // ── Birthday widget ───────────────────────────────────────────────────────────
+function vietnamTodayYmd() {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date())
+  } catch {
+    const d = new Date()
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  }
+}
+
 function renderBirthdayWidget(birthdays, forecast) {
   const listEl     = $('birthdayList')
   const subtitleEl = $('birthdaySubtitle')
   if (!listEl) return
 
-  const today = new Date()
-  const todayMM = String(today.getMonth() + 1).padStart(2, '0')
-  const todayDD = String(today.getDate()).padStart(2, '0')
+  const todayYmd = vietnamTodayYmd()
+  const todayYear = parseInt(todayYmd.slice(0, 4), 10)
+  const todayMM = todayYmd.slice(5, 7)
+  const todayDD = todayYmd.slice(8, 10)
+  const todayMonthIdx = parseInt(todayMM, 10) - 1
   const monthNames = ['Tháng 1','Tháng 2','Tháng 3','Tháng 4','Tháng 5','Tháng 6',
                       'Tháng 7','Tháng 8','Tháng 9','Tháng 10','Tháng 11','Tháng 12']
 
   const slots = (Array.isArray(forecast) && forecast.length)
     ? forecast.slice(0, 3)
     : [0, 1, 2].map(offset => {
-        const d = new Date(today.getFullYear(), today.getMonth() + offset, 1)
-        const monthKey = String(d.getMonth() + 1).padStart(2, '0')
+        const mIdx = (todayMonthIdx + offset) % 12
+        const y = todayYear + Math.floor((todayMonthIdx + offset) / 12)
+        const monthKey = String(mIdx + 1).padStart(2, '0')
         const people = offset === 0 ? (birthdays || []) : []
         return {
-          year: d.getFullYear(),
-          month: d.getMonth() + 1,
+          year: y,
+          month: mIdx + 1,
           month_key: monthKey,
-          label: monthNames[d.getMonth()],
+          label: monthNames[mIdx],
           is_current: offset === 0,
           count: people.length,
           people,
@@ -1657,37 +1671,48 @@ function renderBirthdayWidget(birthdays, forecast) {
 async function sendBirthdayEmailsToday() {
   const btn = $('btnSendBirthdayEmails')
   if (!btn) return
-  const today = new Date()
-  const dd = String(today.getDate()).padStart(2, '0')
-  const mm = String(today.getMonth() + 1).padStart(2, '0')
+  const todayYmd = vietnamTodayYmd()
+  const dd = todayYmd.slice(8, 10)
+  const mm = todayYmd.slice(5, 7)
 
   if (!confirm(`Gửi email chúc mừng sinh nhật cho tất cả nhân sự có sinh nhật hôm nay (${dd}/${mm})?`)) return
 
   btn.disabled = true
   btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>Đang gửi...'
   try {
-    const res = await api('/dashboard/send-birthday-emails', { method: 'POST' })
+    let res = await api('/dashboard/send-birthday-emails', { method: 'POST', data: {} })
     if (res.error) {
       showToast(res.error, 'error')
     } else if (res.total === 0) {
-      showToast('Không có nhân sự nào có sinh nhật hôm nay', 'info')
+      showToast('Không có nhân sự nào có sinh nhật hôm nay (theo giờ VN)', 'info')
     } else if (res.sent > 0) {
       const extra = res.failed > 0 ? ` (${res.failed} lỗi)` : ''
       const noMail = res.no_email > 0 ? `, ${res.no_email} người chưa có email` : ''
       showToast(`✅ Đã gửi email chúc mừng cho ${res.sent}/${res.total} nhân sự${extra}${noMail}!`, 'success')
-    } else if (res.already_sent > 0 && res.sent === 0 && !res.failed) {
-      showToast('Hôm nay đã gửi lời chúc rồi', 'info')
+    } else if (res.already_sent > 0 && res.sent === 0 && !res.failed && !res.skipped) {
+      if (confirm('Năm nay đã ghi nhận gửi lời chúc rồi. Gửi lại lần nữa?')) {
+        res = await api('/dashboard/send-birthday-emails', { method: 'POST', data: { force: true } })
+        if (res.sent > 0) {
+          showToast(`✅ Đã gửi lại cho ${res.sent}/${res.total} nhân sự`, 'success')
+        } else if (res.skipped > 0) {
+          showToast(`⚠️ ${res.email_block_reason || 'Email bị bỏ qua — kiểm tra Cài đặt Email (Resend / Cloudflare)'}`, 'warning')
+        } else if (res.failed > 0) {
+          showToast(`❌ Gửi lại thất bại (${res.failed}/${res.total}) — xem Lịch sử email`, 'error')
+        } else {
+          showToast('Không gửi được khi thử lại', 'warning')
+        }
+      } else {
+        showToast('Hôm nay đã gửi lời chúc rồi', 'info')
+      }
     } else if (res.skipped > 0 && res.sent === 0) {
-      // Gửi bị skip — thường do chưa cấu hình RESEND API Key
-      showToast(`⚠️ Email chưa được gửi — vào Admin → Cài đặt Email để cấu hình RESEND API Key`, 'warning')
+      showToast(`⚠️ ${res.email_block_reason || 'Email chưa gửi — vào Admin → Cài đặt Email (Resend API Key hoặc Cloudflare)'}`, 'warning')
     } else if (res.failed > 0) {
-      showToast(`❌ Gửi thất bại cho ${res.failed}/${res.total} nhân sự — kiểm tra log hoặc RESEND API Key`, 'error')
+      showToast(`❌ Gửi thất bại cho ${res.failed}/${res.total} nhân sự — kiểm tra Lịch sử email`, 'error')
     } else if (res.no_email > 0 && res.sent === 0) {
       showToast(`${res.no_email} nhân sự có sinh nhật hôm nay nhưng chưa có địa chỉ email trong hồ sơ`, 'warning')
     } else {
-      showToast(`⚠️ Không gửi được email nào (${res.total} người) — kiểm tra RESEND API Key`, 'warning')
+      showToast(`⚠️ Không gửi được email nào (${res.total} người) — kiểm tra Cài đặt Email`, 'warning')
     }
-    // Log detail ra console
     if (res.results && res.results.length > 0) {
       console.table(res.results)
     }
@@ -1696,7 +1721,7 @@ async function sendBirthdayEmailsToday() {
     if (msg.includes('403') || msg.toLowerCase().includes('access denied') || msg.toLowerCase().includes('admin')) {
       showToast('Chỉ Admin mới có thể gửi email chúc sinh nhật', 'warning')
     } else if (msg.toLowerCase().includes('resend') || msg.toLowerCase().includes('api key') || msg.toLowerCase().includes('email')) {
-      showToast('Lỗi cấu hình email — vào Admin → Cài đặt Email để kiểm tra RESEND API Key', 'error')
+      showToast('Lỗi cấu hình email — vào Admin → Cài đặt Email để kiểm tra Resend / Cloudflare', 'error')
     } else {
       showToast('Lỗi khi gửi email: ' + msg, 'error')
     }

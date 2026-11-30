@@ -1137,12 +1137,13 @@ async function sendEmail(env: Bindings, opts: {
   const cloudflareEnabled = cfg.cloudflare_email_enabled !== '0'
   const cfCreds = cloudflareEnabled ? await resolveCloudflareEmailCreds(env, opts.db) : null
 
-  const resendSentToday = apiKey ? await countResendSentToday(opts.db) : resendLimit
+  const resendSentToday = apiKey ? await countResendSentToday(opts.db) : 0
   const useResend = !!apiKey && resendSentToday < resendLimit
   const useCloudflare = !useResend && !!cfCreds
 
   console.log(
-    `[sendEmail] eventType=${opts.eventType} to=${opts.to} resendToday=${resendSentToday}/${resendLimit} ` +
+    `[sendEmail] eventType=${opts.eventType} to=${opts.to} resendKey=${apiKey ? 'yes' : 'no'} ` +
+    `resendToday=${resendSentToday}/${resendLimit} ` +
     `provider=${useResend ? 'resend' : (useCloudflare ? 'cloudflare' : 'none')}`
   )
 
@@ -1187,7 +1188,8 @@ async function sendEmail(env: Bindings, opts: {
         console.log(`[sendEmail] Resend FAILED HTTP ${res.status}: ${lastErr}`)
         if (res.status !== 401 && res.status !== 403) break
       }
-      if (!resendOk && cfCreds && (lastStatus === 401 || lastStatus === 403)) {
+      if (!resendOk && cfCreds) {
+        // Fallback Cloudflare cho mọi lỗi Resend (auth, hạn mức, domain, …) khi đã có CF creds
         provider = 'cloudflare'
         await sendViaCloudflareRest(cfCreds, {
           to: opts.to,
@@ -1198,12 +1200,12 @@ async function sendEmail(env: Bindings, opts: {
           html,
           text: plainText || subject,
         })
-        console.log(`[sendEmail] Cloudflare REST SUCCESS after Resend auth failure to=${opts.to} event=${opts.eventType}`)
+        console.log(`[sendEmail] Cloudflare REST SUCCESS after Resend HTTP ${lastStatus} to=${opts.to} event=${opts.eventType}`)
       } else if (!resendOk) {
         status = 'failed'
         errorMsg = lastStatus === 401 || lastStatus === 403
           ? 'Resend từ chối API key. Nhập lại khóa trong Cấu hình hệ thống, hoặc bật Cloudflare Email.'
-          : lastErr
+          : (lastErr || `Resend HTTP ${lastStatus}`)
       }
     } else {
       await sendViaCloudflareRest(cfCreds!, {
@@ -1778,7 +1780,7 @@ app.put('/api/users/:id', authMiddleware, async (c) => {
     if (phone !== undefined) { updateFields.push('phone = ?'); values.push(phone) }
     if (department !== undefined) { updateFields.push('department = ?'); values.push(department) }
     if (data.cccd !== undefined) { updateFields.push('cccd = ?'); values.push(data.cccd) }
-    if (data.birthday !== undefined) { updateFields.push('birthday = ?'); values.push(data.birthday) }
+    if (data.birthday !== undefined) { updateFields.push('birthday = ?'); values.push(normalizeBirthdayInput(data.birthday)) }
     if (data.address !== undefined) { updateFields.push('address = ?'); values.push(data.address) }
     if (data.current_address !== undefined) { updateFields.push('current_address = ?'); values.push(data.current_address) }
     if (data.major !== undefined) { updateFields.push('major = ?'); values.push(data.major) }
@@ -8977,8 +8979,10 @@ app.put('/api/system-config', authMiddleware, adminOnly, async (c) => {
     
     for (const [key, value] of Object.entries(data)) {
       if (!allowedKeys.includes(key)) continue
-      if ((key === 'resend_api_key' || key === 'cloudflare_email_api_token' || key === 'zalo_bot_token' || key === 'zalo_webhook_secret') && String(value || '').includes('****')) continue
-      const stored = (key === 'resend_api_key' || key === 'cloudflare_email_api_token' || key === 'zalo_bot_token' || key === 'zalo_webhook_secret') ? String(value || '').trim() : value
+      const isSecret = key === 'resend_api_key' || key === 'cloudflare_email_api_token' || key === 'zalo_bot_token' || key === 'zalo_webhook_secret'
+      // Không ghi đè secret bằng chuỗi rỗng / đã mask — tránh xóa nhầm khóa đang dùng
+      if (isSecret && (!String(value || '').trim() || String(value || '').includes('****'))) continue
+      const stored = isSecret ? String(value || '').trim() : value
       await db.prepare(
         'INSERT OR REPLACE INTO system_config (key, value, updated_by, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)'
       ).bind(key, stored, user.id).run()
@@ -9151,16 +9155,20 @@ app.get('/api/dashboard/stats', authMiddleware, async (c) => {
     const totalUsers = { count: counts?.total_users }
     const totalAssets = { count: counts?.total_assets }
 
-    const curYear  = new Date().getFullYear()
-    const curMonth = new Date().getMonth() + 1
+    // Múi giờ VN — tránh lệch tháng/ngày so với runBirthdayWishes quanh nửa đêm UTC
+    const todayVn = todayInVietnam()
+    const curYear  = parseInt(todayVn.slice(0, 4), 10)
+    const curMonth = parseInt(todayVn.slice(5, 7), 10)
     const birthdayMonthNames = ['Tháng 1','Tháng 2','Tháng 3','Tháng 4','Tháng 5','Tháng 6','Tháng 7','Tháng 8','Tháng 9','Tháng 10','Tháng 11','Tháng 12']
     const birthdaySlots = [0, 1, 2].map(offset => {
-      const d = new Date(curYear, curMonth - 1 + offset, 1)
+      const d = new Date(Date.UTC(curYear, curMonth - 1 + offset, 1))
+      const y = d.getUTCFullYear()
+      const m = d.getUTCMonth() + 1
       return {
-        year: d.getFullYear(),
-        month: d.getMonth() + 1,
-        month_key: String(d.getMonth() + 1).padStart(2, '0'),
-        label: birthdayMonthNames[d.getMonth()],
+        year: y,
+        month: m,
+        month_key: String(m).padStart(2, '0'),
+        label: birthdayMonthNames[m - 1],
         is_current: offset === 0,
       }
     })
@@ -9288,10 +9296,8 @@ app.get('/api/dashboard/stats', authMiddleware, async (c) => {
       db.prepare(`
         SELECT id, full_name, birthday, department, job_title
         FROM users
-        WHERE is_active = 1 AND birthday IS NOT NULL AND birthday != ''
-          AND strftime('%m', birthday) IN (?, ?, ?)
-        ORDER BY strftime('%m', birthday) ASC, strftime('%d', birthday) ASC
-      `).bind(birthdaySlots[0].month_key, birthdaySlots[1].month_key, birthdaySlots[2].month_key).all(),
+        WHERE is_active = 1 AND birthday IS NOT NULL AND trim(birthday) != ''
+      `).all(),
       db.prepare(`
         SELECT p.id, p.code, p.name,
           date(p.end_date) as end_date,
@@ -9389,16 +9395,25 @@ app.get('/api/dashboard/stats', authMiddleware, async (c) => {
         return { ...r, completion_rate, ontime_rate, productivity, score }
       })
     }
-    const birthdayAll = ((birthdaysThisMonth as any).results as any[]).map(u => ({ ...u, avatar: avatarApiPath(u.id) }))
+    const monthKeys = new Set(birthdaySlots.map(s => s.month_key))
+    const birthdayAll = ((birthdaysThisMonth as any).results as any[])
+      .map((u: any) => {
+        const parts = parseBirthdayParts(u.birthday)
+        if (!parts || !monthKeys.has(parts.mm)) return null
+        return { ...u, birthday: parts.yyyy ? `${parts.yyyy}-${parts.mm}-${parts.dd}` : u.birthday, avatar: avatarApiPath(u.id), _mm: parts.mm, _dd: parts.dd }
+      })
+      .filter(Boolean) as any[]
     const birthdaysForecast = birthdaySlots.map(slot => {
       const people = birthdayAll
-        .filter(u => String(u.birthday || '').substring(5, 7) === slot.month_key)
-        .sort((a, b) => String(a.birthday).substring(8, 10).localeCompare(String(b.birthday).substring(8, 10)))
+        .filter(u => u._mm === slot.month_key)
+        .sort((a, b) => String(a._dd).localeCompare(String(b._dd)))
+        .map(({ _mm, _dd, ...rest }) => rest)
       return { ...slot, count: people.length, people }
     })
     const birthdayRows = birthdaysForecast[0]?.people || []
 
     return c.json({
+      today_vn: todayVn,
       stats: {
         total_projects: totalProjects?.count || 0,
         active_projects: activeProjects?.count || 0,
@@ -9451,44 +9466,60 @@ app.get('/api/dashboard/stats', authMiddleware, async (c) => {
   }
 })
 
-// Gửi lời chúc đúng ngày sinh nhật theo giờ Việt Nam. Mỗi người một lần trong năm.
-async function runBirthdayWishes(env: Bindings) {
+// Gửi lời chúc đúng ngày sinh nhật theo giờ Việt Nam. Mỗi người một lần trong năm (trừ khi force).
+async function runBirthdayWishes(env: Bindings, opts?: { force?: boolean }) {
   const db = env.DB
   const today = todayInVietnam()
   const mm = today.slice(5, 7)
   const dd = today.slice(8, 10)
   const year = today.slice(0, 4)
-  const todayBirthdays = await db.prepare(`
+  const blockReason = await emailSendBlockReason(env, db)
+
+  // Lấy mọi hồ sơ có ngày sinh rồi match MM-DD (ISO lẫn DD/MM/YYYY) — strftime chỉ hiểu ISO
+  const candidates = await db.prepare(`
     SELECT id, full_name, email, birthday, department
     FROM users
     WHERE is_active = 1
-      AND birthday IS NOT NULL AND birthday != ''
-      AND strftime('%m', birthday) = ?
-      AND strftime('%d', birthday) = ?
-  `).bind(mm, dd).all()
+      AND birthday IS NOT NULL AND trim(birthday) != ''
+  `).all()
+  const todayBirthdays = ((candidates.results as any[]) || []).filter((u) => {
+    const p = parseBirthdayParts(u.birthday)
+    return !!p && p.mm === mm && p.dd === dd
+  })
 
   const results: any[] = []
-  for (const u of (todayBirthdays.results as any[])) {
-    if (!u.email) { results.push({ name: u.full_name, status: 'no_email' }); continue }
-    const already = await db.prepare(`
-      SELECT id FROM email_logs
-      WHERE user_id = ? AND event_type = 'birthday_wish' AND status = 'sent'
-        AND strftime('%Y', datetime(sent_at, '+7 hours')) = ?
-      LIMIT 1
-    `).bind(u.id, year).first()
-    if (already) { results.push({ name: u.full_name, status: 'already_sent' }); continue }
-    const birthYear = u.birthday ? parseInt(String(u.birthday).substring(0, 4), 10) : NaN
+  for (const u of todayBirthdays) {
+    if (!u.email || !String(u.email).trim()) {
+      results.push({ name: u.full_name, status: 'no_email' })
+      continue
+    }
+    if (!opts?.force) {
+      const already = await db.prepare(`
+        SELECT id FROM email_logs
+        WHERE user_id = ? AND event_type = 'birthday_wish' AND status = 'sent'
+          AND strftime('%Y', datetime(sent_at, '+7 hours')) = ?
+        LIMIT 1
+      `).bind(u.id, year).first()
+      if (already) { results.push({ name: u.full_name, status: 'already_sent' }); continue }
+    }
+    const parts = parseBirthdayParts(u.birthday)
+    const birthYear = parts?.yyyy ? parseInt(parts.yyyy, 10) : NaN
     const age = Number.isFinite(birthYear) && birthYear > 1900 ? Number(year) - birthYear : null
     try {
       const result = await sendEmail(env, {
         db,
-        to: u.email, toName: u.full_name,
+        to: String(u.email).trim(), toName: u.full_name,
         userId: u.id,
         eventType: 'birthday_wish',
         data: { recipientName: u.full_name, age, department: u.department },
         relatedType: 'user', relatedId: u.id,
       })
-      results.push({ name: u.full_name, status: result, age })
+      results.push({
+        name: u.full_name,
+        status: result,
+        age,
+        ...(result === 'skipped' && blockReason ? { reason: blockReason } : {}),
+      })
     } catch (err: any) {
       results.push({ name: u.full_name, status: 'error', error: err.message })
     }
@@ -9501,19 +9532,22 @@ async function runBirthdayWishes(env: Bindings) {
     already_sent: results.filter(r => r.status === 'already_sent').length,
     no_email: results.filter(r => r.status === 'no_email').length,
     total: results.length,
+    email_block_reason: blockReason,
     results,
   }
 }
 
 // POST /api/dashboard/send-birthday-emails — Gửi email chúc mừng sinh nhật hôm nay
 // Cho phép: system_admin, project_admin (không cần system_admin mới dùng được)
+// Body tùy chọn: { force: true } để gửi lại dù đã có log sent trong năm
 app.post('/api/dashboard/send-birthday-emails', authMiddleware, async (c) => {
   const caller = c.get('user') as any
   if (!['system_admin', 'project_admin'].includes(caller?.role)) {
     return c.json({ error: 'Chỉ Admin mới có thể gửi email chúc sinh nhật.' }, 403)
   }
   try {
-    return c.json(await runBirthdayWishes(c.env))
+    const body = await c.req.json().catch(() => ({})) as any
+    return c.json(await runBirthdayWishes(c.env, { force: !!body?.force }))
   } catch (e: any) {
     return c.json({ error: e.message }, 500)
   }
@@ -20732,6 +20766,48 @@ function assistantRoleLabel(role: string): string {
 
 function todayInVietnam(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date())
+}
+
+/** Parse birthday TEXT: ISO YYYY-MM-DD… or DD/MM/YYYY / DD-MM-YYYY → parts. */
+function parseBirthdayParts(raw: unknown): { yyyy: string | null; mm: string; dd: string } | null {
+  const s = String(raw ?? '').trim()
+  if (!s) return null
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)
+  if (iso) {
+    return { yyyy: iso[1], mm: iso[2].padStart(2, '0'), dd: iso[3].padStart(2, '0') }
+  }
+  const dmy = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})/)
+  if (dmy) {
+    return { yyyy: dmy[3], mm: dmy[2].padStart(2, '0'), dd: dmy[1].padStart(2, '0') }
+  }
+  return null
+}
+
+function normalizeBirthdayInput(raw: unknown): string | null {
+  if (raw === null || raw === undefined || String(raw).trim() === '') return null
+  const p = parseBirthdayParts(raw)
+  if (!p?.yyyy) return String(raw).trim()
+  return `${p.yyyy}-${p.mm}-${p.dd}`
+}
+
+/** null = sẵn sàng gửi; ngược lại = lý do chặn (thiếu provider / tắt mail). */
+async function emailSendBlockReason(env: Bindings, db: D1Database): Promise<string | null> {
+  const cfg = await getSystemConfigMap(db, [
+    'resend_api_key', 'email_enabled', 'resend_daily_limit',
+    'cloudflare_email_enabled', 'cloudflare_account_id', 'cloudflare_email_api_token',
+  ])
+  if (cfg.email_enabled === '0') return 'Email đang tắt (email_enabled=0) trong Cài đặt Email'
+  const resendKeys = [normalizeEmailSecret(cfg.resend_api_key), normalizeEmailSecret(env.RESEND_API_KEY)].filter(Boolean)
+  const resendLimit = Math.max(0, parseInt(cfg.resend_daily_limit || String(DEFAULT_RESEND_DAILY_LIMIT), 10) || DEFAULT_RESEND_DAILY_LIMIT)
+  const resendSentToday = resendKeys.length ? await countResendSentToday(db) : resendLimit
+  const useResend = resendKeys.length > 0 && resendSentToday < resendLimit
+  const cloudflareEnabled = cfg.cloudflare_email_enabled !== '0'
+  const cfCreds = cloudflareEnabled ? await resolveCloudflareEmailCreds(env, db) : null
+  if (useResend || cfCreds) return null
+  if (resendKeys.length > 0 && resendSentToday >= resendLimit && !cfCreds) {
+    return `Resend đã hết hạn mức hôm nay (${resendSentToday}/${resendLimit}) và chưa cấu hình Cloudflare Email`
+  }
+  return 'Chưa cấu hình Resend API Key hoặc Cloudflare Email (Account ID + API Token)'
 }
 
 async function projectsVisibleTo(db: D1Database, user: any): Promise<Array<{ id: number, code: string, name: string, status?: string }>> {
