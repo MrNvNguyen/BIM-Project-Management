@@ -8029,7 +8029,7 @@ function tsUserFilterItems(members) {
 function refreshTsUserFilterForDiscipline() {
   if (!_cbState['tsUserFilterCombobox']) return
   const isAdmin = currentUser?.role === 'system_admin'
-  const source = _tsMembersCache?.length ? _tsMembersCache : (allUsers || [])
+  const source = _tsMembersCache?.length ? _tsMembersCache : (allUsers || []).filter(u => u.is_active !== 0 && u.is_active !== false)
   const base = isAdmin ? source : source.filter(m => m.role !== 'system_admin')
   const discCode = _cbGetValue('tsDisciplineFilterCombobox') || ''
   const items = tsUserFilterItems(tsMembersForDiscipline(base, discCode))
@@ -8043,6 +8043,62 @@ function onTsDisciplineFilterChange() {
 }
 let _tsMembersCache = []              // cached result from /api/timesheets/members
 let _tsProjectsCache = []             // cached result from /api/timesheets/projects
+let _tsMembersQueryKey = ''           // tránh fetch lặp khi filter không đổi
+
+/** Nạp lại dropdown Nhân viên: chỉ NV đang hoạt động + có timesheet theo tháng/năm/dự án đang lọc. */
+async function refreshTsMembersFilter() {
+  const isAdmin = currentUser?.role === 'system_admin'
+  const canSeeAll = isAdmin || currentUser?.role === 'project_admin' || isAnyProjectLeaderOrAdmin()
+  const tsUserWrap = $('tsUserFilterWrap')
+  if (!canSeeAll || !tsUserWrap) return
+
+  const month = $('tsMonthFilter')?.value || ''
+  const year = $('tsYearFilter')?.value || ''
+  const projectId = _cbGetValue('tsProjectFilterCombobox') || ''
+  const queryKey = `${month}|${year}|${projectId}`
+
+  const applyItems = (members) => {
+    _tsMembersCache = members || []
+    const membersForFilter = isAdmin
+      ? _tsMembersCache
+      : _tsMembersCache.filter(m => m.role !== 'system_admin')
+    const discCode = _cbGetValue('tsDisciplineFilterCombobox') || ''
+    const items = tsUserFilterItems(tsMembersForDiscipline(membersForFilter, discCode))
+    const savedUserId = _cbGetValue('tsUserFilterCombobox')
+    const keep = items.some(i => i.value === String(savedUserId))
+    if ($('tsUserFilterCombobox')?.querySelector('[id$="_wrap"]')) {
+      _cbSetItems('tsUserFilterCombobox', items, keep)
+      if (!keep && savedUserId) _cbSelect('tsUserFilterCombobox', '', '👤 Tất cả nhân viên')
+    } else if ($('tsUserFilterCombobox')) {
+      createCombobox('tsUserFilterCombobox', {
+        placeholder: '👤 Tất cả nhân viên',
+        items,
+        value: keep ? savedUserId : '',
+        fullWidth: true,
+        onchange: () => loadTimesheets()
+      })
+    }
+  }
+
+  if (_tsMembersQueryKey && queryKey === _tsMembersQueryKey) {
+    applyItems(_tsMembersCache)
+    return
+  }
+
+  try {
+    let url = '/timesheets/members?'
+    if (month) url += `month=${encodeURIComponent(month)}&`
+    if (year) url += `year=${encodeURIComponent(year)}&`
+    if (projectId) url += `project_id=${encodeURIComponent(projectId)}&`
+    const members = await api(url)
+    _tsMembersQueryKey = queryKey
+    applyItems(Array.isArray(members) ? members : [])
+  } catch (_) {
+    if (!allUsers.length) { try { allUsers = await api('/users') } catch(__) {} }
+    const active = (allUsers || []).filter(u => u.is_active !== 0 && u.is_active !== false)
+    applyItems(isAdmin ? active : active.filter(u => u.role !== 'system_admin'))
+  }
+}
 
 // ── Pagination state ──────────────────────────────────────────────
 const TS_PAGE_SIZE = 35               // rows per page
@@ -8194,48 +8250,14 @@ async function initTsFilterDropdowns() {
     _cbState['tsDisciplineFilterCombobox'].onchange = () => onTsDisciplineFilterChange()
   }
 
-  // ------ Member dropdown — from /api/timesheets/members (admin/projAdmin only) ------
+  // ------ Member dropdown — NV đang hoạt động + có timesheet theo tháng/năm đang chọn ------
   const tsUserWrap = $('tsUserFilterWrap')
   const tsStatusW  = $('tsStatusFilterWrap')
 
   if (canSeeAll && tsUserWrap) {
     tsUserWrap.classList.remove('hidden'); tsUserWrap.classList.add('flex')
-    try {
-      const savedUserId = _cbGetValue('tsUserFilterCombobox')
-      const members = await api('/timesheets/members')
-      _tsMembersCache = members
-      // Không backfill allUsers bằng /timesheets/members vì chỉ chứa user có timesheet
-      // allUsers phải được fetch riêng từ /users khi cần (xem openTimesheetModal)
-      const membersForFilter = isAdmin ? members : members.filter(m => m.role !== 'system_admin')
-      const discCode = _cbGetValue('tsDisciplineFilterCombobox') || ''
-      const items = tsUserFilterItems(tsMembersForDiscipline(membersForFilter, discCode))
-      if ($('tsUserFilterCombobox')?.querySelector('[id$="_wrap"]')) {
-        _cbSetItems('tsUserFilterCombobox', items, !!items.find(i => i.value === savedUserId))
-      } else {
-        createCombobox('tsUserFilterCombobox', {
-          placeholder: '👤 Tất cả nhân viên',
-          items,
-          value: items.some(i => i.value === String(savedUserId)) ? savedUserId : '',
-          fullWidth: true,
-          onchange: () => loadTimesheets()
-        })
-      }
-    } catch (_) {
-      if (!allUsers.length) { try { allUsers = await api('/users') } catch(__) {} }
-      const usersForFilter = isAdmin ? allUsers : allUsers.filter(u => u.role !== 'system_admin')
-      const discCode = _cbGetValue('tsDisciplineFilterCombobox') || ''
-      const items = tsUserFilterItems(tsMembersForDiscipline(usersForFilter, discCode))
-      const cbEl = $('tsUserFilterCombobox')
-      if (cbEl && !cbEl.querySelector('[id$="_wrap"]')) {
-        createCombobox('tsUserFilterCombobox', {
-          placeholder: '👤 Tất cả nhân viên',
-          items,
-          value: '',
-          fullWidth: true,
-          onchange: () => loadTimesheets()
-        })
-      }
-    }
+    _tsMembersQueryKey = ''
+    await refreshTsMembersFilter()
     if (tsStatusW) { tsStatusW.classList.remove('hidden'); tsStatusW.classList.add('flex') }
   } else {
     if (tsUserWrap) { tsUserWrap.classList.add('hidden'); tsUserWrap.classList.remove('flex') }
@@ -8274,6 +8296,8 @@ async function loadTimesheets() {
 
     // Populate dropdowns only on first load of this page
     await initTsFilterDropdowns()
+    // Dropdown Nhân viên theo tháng/năm/dự án hiện tại (active + có timesheet)
+    if (canSeeAll) await refreshTsMembersFilter()
 
     // ------ Read current filter values ------
     const month     = $('tsMonthFilter')?.value   || ''
@@ -8508,6 +8532,7 @@ function resetTsPageState() {
   _tsDropdownsInitialised = false
   _tsMembersCache = []
   _tsProjectsCache = []
+  _tsMembersQueryKey = ''
 }
 
 // Cleanup duplicate timesheets (admin only)
@@ -8537,6 +8562,7 @@ function resetTimesheetFilters() {
   const s = $('tsStatusFilter');  if (s) s.value = ''
   // Force re-populate dropdowns with latest data on next load
   _tsDropdownsInitialised = false
+  _tsMembersQueryKey = ''
   loadTimesheets()
 }
 

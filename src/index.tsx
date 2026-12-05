@@ -3806,7 +3806,7 @@ app.get('/api/timesheets/members', authMiddleware, async (c) => {
         SUM(ts.regular_hours + IFNULL(ts.overtime_hours,0)) as total_hours
       FROM users u
       JOIN timesheets ts ON ts.user_id = u.id
-      WHERE 1=1
+      WHERE u.is_active = 1
     `
     const params: any[] = []
 
