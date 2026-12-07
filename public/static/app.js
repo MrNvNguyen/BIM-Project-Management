@@ -16223,10 +16223,65 @@ function toggleWidget(id, visible) {
 // ================================================================
 let _dashDiscData = null
 let _dashDiscTab = null
+let _dashDiscSort = { key: 'stt', dir: 'asc' } // stt = thứ tự mặc định (ưu tiên → mã dự án)
+let _dashDiscPerson = '' // user_id (chuỗi) hoặc '' = tất cả
+
+const DISC_COLUMNS = [
+  ['stt', 'STT'], ['project', 'Dự án'], ['priority', 'Ưu tiên'], ['leaders', 'Phụ trách chính'],
+  ['supporters', 'Hỗ trợ'], ['status', 'Tình trạng'], ['weekly', 'Tuần này'], ['tasks', 'Task'], ['progress', 'Tiến độ'],
+]
+const DISC_PRIORITY_RANK = { high: 0, medium: 1, low: 2 }
 
 function setDashDiscTab(key) {
   _dashDiscTab = key
   renderDashDisciplineBoard()
+}
+
+function setDashDiscPerson(userId) {
+  _dashDiscPerson = String(userId || '')
+  renderDashDisciplineBoard()
+}
+
+// Bấm cùng cột: đảo chiều; bấm cột khác: tăng dần.
+function sortDashDisc(key) {
+  _dashDiscSort = _dashDiscSort.key === key
+    ? { key, dir: _dashDiscSort.dir === 'asc' ? 'desc' : 'asc' }
+    : { key, dir: 'asc' }
+  renderDashDisciplineBoard()
+}
+
+function discSortValue(r, key) {
+  switch (key) {
+    case 'project': return r.project_name
+    case 'priority': return DISC_PRIORITY_RANK[r.priority] ?? 1
+    case 'leaders': return r.leaders.map((p) => p.name).join(', ')
+    case 'supporters': return r.supporters.map((p) => p.name).join(', ')
+    case 'status': return r.status_text
+    case 'weekly': return r.weekly.total || null
+    case 'tasks': return r.tasks.total || null
+    case 'progress': return r.progress_pct
+    default: return r.stt
+  }
+}
+
+// Ô trống luôn nằm cuối, kể cả khi giảm dần; hòa thì theo STT.
+function discSortRows(rows) {
+  const { key, dir } = _dashDiscSort
+  const sign = dir === 'desc' ? -1 : 1
+  return [...rows].sort((a, b) => {
+    const va = discSortValue(a, key)
+    const vb = discSortValue(b, key)
+    const ea = va == null || va === ''
+    const eb = vb == null || vb === ''
+    if (ea !== eb) return ea ? 1 : -1
+    if (!ea) {
+      const c = typeof va === 'number'
+        ? va - vb
+        : String(va).localeCompare(String(vb), 'vi', { sensitivity: 'base' })
+      if (c) return c * sign
+    }
+    return a.stt - b.stt
+  })
 }
 
 async function loadDashDisciplineBoard() {
@@ -16262,6 +16317,8 @@ async function saveDashDiscStatus(input) {
     if (row) row.status_text = text
     input.value = text
     discAutosize(input)
+    // Bấm sort/lọc lúc đang gõ: bảng đã vẽ lại trước khi lưu xong → vẽ lại để thấy chữ mới
+    if (!input.isConnected) renderDashDisciplineBoard()
     toast('Đã lưu tình trạng', 'success')
   } catch (e) {
     input.value = previous
@@ -16303,18 +16360,31 @@ function renderDashDisciplineBoard() {
     $('dashDiscWeekLabel').textContent =
       `Dự án đang hoạt động · theo ưu tiên · Tuần ${wk.week_number} (${wk.week_start} → ${wk.week_end})`
   }
+  // Ô lọc nhân sự: chỉ người có dự án trong bộ môn đang xem; người không còn trong bộ môn này → bỏ lọc
+  const personSelect = $('dashDiscPerson')
+  const groupPeople = group?.summary || []
+  if (_dashDiscPerson && !groupPeople.some((s) => String(s.user_id) === _dashDiscPerson)) _dashDiscPerson = ''
+  if (personSelect) {
+    personSelect.innerHTML = '<option value="">Tất cả nhân sự</option>' + groupPeople.map((s) =>
+      `<option value="${s.user_id}" ${String(s.user_id) === _dashDiscPerson ? 'selected' : ''}>${escHtml(s.name)}</option>`
+    ).join('')
+  }
   if (!group || !group.rows.length) {
     body.innerHTML = '<div class="text-xs text-gray-400 py-4 text-center">Chưa có dự án đang hoạt động.</div>'
     return
   }
+  const prevScroll = body.querySelector('.disc-scroll')?.scrollTop || 0
+  const visibleRows = discSortRows(_dashDiscPerson
+    ? group.rows.filter((r) => [...r.leaders, ...r.supporters].some((p) => String(p.id) === _dashDiscPerson))
+    : group.rows)
   const people = (list) => list.length
     ? list.map((p) => escHtml(p.name)).join(', ')
     : '<span class="disc-sub">—</span>'
-  const rowsHtml = group.rows.map((r) => {
+  const rowsHtml = visibleRows.map((r) => {
     const pct = r.progress_pct == null ? '—' : `${r.progress_pct}%`
     return `<tr>
       <td class="disc-num">${r.stt}</td>
-      <td><div class="font-medium">${escHtml(r.project_name)}</div><div class="disc-sub">${escHtml(r.project_code)}</div></td>
+      <td><button type="button" class="disc-proj-link" title="Mở dự án" onclick="openProjectDetail(${Number(r.project_id)})">${escHtml(r.project_name)}</button><div class="disc-sub">${escHtml(r.project_code)}</div></td>
       <td class="disc-num">${r.can_edit_priority
         ? `<select class="disc-prio-select disc-prio ${escHtml(r.priority)}" data-pid="${r.project_id}" data-prev="${escHtml(r.priority)}" onchange="saveDashDiscPriority(this)">
             <option value="high" ${r.priority === 'high' ? 'selected' : ''}>Cao</option>
@@ -16337,12 +16407,15 @@ function renderDashDisciplineBoard() {
         `<tr><td>${escHtml(s.name)}</td><td class="disc-num">${s.main}</td><td class="disc-num">${s.support}</td></tr>`
       ).join('')
     : '<tr><td colspan="3" class="disc-sub">Chưa có nhân sự</td></tr>'
+  const headerHtml = DISC_COLUMNS.map(([key, label]) => {
+    const active = _dashDiscSort.key === key
+    const ariaSort = active ? (_dashDiscSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'
+    const arrow = active ? (_dashDiscSort.dir === 'asc' ? '▲' : '▼') : ''
+    return `<th class="disc-th-sort" aria-sort="${ariaSort}" title="Sắp xếp theo ${escHtml(label)}" onclick="sortDashDisc('${key}')">${label}<span class="disc-sort-ind">${arrow}</span></th>`
+  }).join('')
   body.innerHTML = `<div class="disc-layout">
     <div class="disc-scroll"><table class="disc-table">
-      <thead><tr>
-        <th>STT</th><th>Dự án</th><th>Ưu tiên</th><th>Phụ trách chính</th><th>Hỗ trợ</th>
-        <th>Tình trạng</th><th>Tuần này</th><th>Task</th><th>Tiến độ</th>
-      </tr></thead><tbody>${rowsHtml}</tbody>
+      <thead><tr>${headerHtml}</tr></thead><tbody>${rowsHtml}</tbody>
     </table></div>
     <div class="disc-summary"><table>
       <thead><tr><th>Nhân sự</th><th>Chính</th><th>Phụ</th></tr></thead>
@@ -16350,6 +16423,8 @@ function renderDashDisciplineBoard() {
     </table></div>
   </div>`
   body.querySelectorAll('textarea.disc-status-input').forEach(discAutosize)
+  const scroller = body.querySelector('.disc-scroll')
+  if (scroller) scroller.scrollTop = prevScroll
 }
 
 // ================================================================

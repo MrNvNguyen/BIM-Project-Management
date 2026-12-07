@@ -444,6 +444,13 @@
     /* Tình trạng dự án (theo bộ môn) */
     .disc-status-input { display: block; width: 100%; min-width: 220px; min-height: 30px; resize: vertical; overflow: hidden; line-height: 1.4; font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--shell-border); border-radius: 6px; padding: 4px 6px; font-size: 12px; background: var(--shell-input-bg); color: var(--shell-text); }
     .disc-status-text { min-width: 220px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.4; }
+    .disc-proj-link { display: block; padding: 0; border: 0; background: none; text-align: left; font: inherit; font-weight: 500; color: #00A651; cursor: pointer; overflow-wrap: anywhere; }
+    .disc-proj-link:hover { text-decoration: underline; }
+    html[data-theme="dark"] .disc-proj-link { color: #4ade80; }
+    .disc-person-select { font-size: 12px; padding: 4px 8px; min-width: 160px; border: 1px solid var(--shell-border); border-radius: 8px; background: var(--shell-input-bg); color: var(--shell-text); cursor: pointer; }
+    .disc-table th.disc-th-sort { cursor: pointer; user-select: none; }
+    .disc-table th.disc-th-sort:hover { filter: brightness(1.12); }
+    .disc-sort-ind { display: inline-block; min-width: 10px; margin-left: 4px; font-size: 9px; }
     .disc-tab { font-size: 11px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--shell-border); background: transparent; color: var(--shell-text-muted); cursor: pointer; }
     .disc-tab.active { background: #00A651; border-color: #00A651; color: #fff; }
     html[data-theme="dark"] .disc-tab:not(.active) { background: #1e2433; color: #cbd5e1; border-color: #334155; }
@@ -6250,10 +6257,15 @@
               </h3>
               <p class="text-xs text-gray-400 mt-0.5" id="dashDiscWeekLabel">Dự án đang hoạt động · theo ưu tiên</p>
             </div>
-            <div class="flex items-center gap-1 flex-wrap" id="dashDiscTabs">
-              <button type="button" class="disc-tab active" data-group="architecture" onclick="setDashDiscTab('architecture')">Kiến trúc</button>
-              <button type="button" class="disc-tab" data-group="structure" onclick="setDashDiscTab('structure')">Kết cấu</button>
-              <button type="button" class="disc-tab" data-group="mepf" onclick="setDashDiscTab('mepf')">MEPF</button>
+            <div class="flex items-center gap-2 flex-wrap">
+              <select id="dashDiscPerson" class="disc-person-select" onchange="setDashDiscPerson(this.value)" title="Lọc theo nhân sự">
+                <option value="">Tất cả nhân sự</option>
+              </select>
+              <div class="flex items-center gap-1 flex-wrap" id="dashDiscTabs">
+                <button type="button" class="disc-tab active" data-group="architecture" onclick="setDashDiscTab('architecture')">Kiến trúc</button>
+                <button type="button" class="disc-tab" data-group="structure" onclick="setDashDiscTab('structure')">Kết cấu</button>
+                <button type="button" class="disc-tab" data-group="mepf" onclick="setDashDiscTab('mepf')">MEPF</button>
+              </div>
             </div>
           </div>
           <div id="dashDiscBody" class="text-sm text-gray-400">Đang tải…</div>
@@ -9365,7 +9377,7 @@
 </div>
 
 <!-- Zoom prevention + chart resize handler -->
-<script src="/static/app.js?v=20261207e"></script>
+<script src="/static/app.js?v=20261207g"></script>
 <script src="/static/design-hstk.js?v=20261008h"></script>
 <script>
   // Lazy-load executive dashboard chỉ khi vào trang PMO
