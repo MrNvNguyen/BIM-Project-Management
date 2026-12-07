@@ -447,9 +447,18 @@
     .disc-tab { font-size: 11px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--shell-border); background: transparent; color: var(--shell-text-muted); cursor: pointer; }
     .disc-tab.active { background: #00A651; border-color: #00A651; color: #fff; }
     html[data-theme="dark"] .disc-tab:not(.active) { background: #1e2433; color: #cbd5e1; border-color: #334155; }
-    .disc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 12px; align-items: start; }
-    @media (max-width: 1023px) { .disc-layout { grid-template-columns: minmax(0, 1fr); } }
-    .disc-scroll { overflow-x: auto; max-height: 460px; overflow-y: auto; }
+    /* Full cửa sổ: trừ topbar 60px + padding p-6 (48px) */
+    #page-discipline-board.active { display: flex; flex-direction: column; height: calc(100dvh - 108px); min-height: 420px; }
+    #page-discipline-board > .card { flex: 1 1 auto; min-height: 0; margin-bottom: 0; display: flex; flex-direction: column; }
+    #dashDiscBody { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+    .disc-layout { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 200px; grid-template-rows: minmax(0, 1fr); gap: 12px; align-items: stretch; }
+    @media (max-width: 1023px) {
+      #page-discipline-board.active { height: auto; min-height: 0; }
+      #dashDiscBody { display: block; }
+      .disc-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
+      .disc-scroll { max-height: 60vh; }
+    }
+    .disc-scroll { overflow: auto; min-height: 0; }
     .disc-table { width: 100%; border-collapse: collapse; font-size: 12px; }
     .disc-table th {
       position: sticky; top: 0; z-index: 1; background: #00A651; color: #fff; font-weight: 600;
@@ -6229,6 +6238,8 @@
         <div id="weeklyBoardRoot"></div>
       </div>
 
+      </div><!-- /khối max-width 1400px: trang Tình trạng dự án cần full cửa sổ -->
+
       <!-- ========== BẢNG TASK THEO BỘ MÔN (Kiến trúc / Kết cấu / MEPF) ========== -->
       <div id="page-discipline-board" class="page">
         <div class="card mb-4" id="dashDisciplineBoard">
@@ -6248,6 +6259,8 @@
           <div id="dashDiscBody" class="text-sm text-gray-400">Đang tải…</div>
         </div>
       </div>
+
+      <div style="max-width:1400px;margin:0 auto">
 
       <!-- ========== PRODUCTIVITY PAGE ========== -->
       <div id="page-productivity" class="page">
