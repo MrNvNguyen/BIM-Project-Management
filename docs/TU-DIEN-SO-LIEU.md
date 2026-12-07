@@ -36,6 +36,9 @@ Ba số phải tách trên mọi báo cáo: **nghiệm thu (trước VAT)** (phi
 | `projects.progress` | PM nhập tay | Chỉ hiển thị khi gắn nhãn đánh giá PM |
 | `health_score` (PMO) | `project_health.health_score` | Điểm **chủ quan của PM** (`pm_score`) |
 | Điểm tính toán | Analytics từ task/chi phí/hạn | `computed_score` — không trộn widget với `pm_score` |
+| Ưu tiên dự án | `projects.priority` (`high` / `medium` / `low`, mặc định `medium`) | Chỉ dùng sắp xếp bảng task theo bộ môn |
+| Tình trạng dự án theo bộ môn (trang sidebar) | `GET /api/dashboard/discipline-board` (`src/discipline-board.ts`) | Chỉ dự án `active`; bộ môn = `users.department` (Kiến trúc / Kết cấu / MEPF); phụ trách chính = leader dự án, hỗ trợ = member; % = đếm task (done/total) của bộ môn, không có task thì dùng KH tuần; KH tuần = tuần ISO hiện tại, không tính `self_report` |
+| Tình trạng (text) theo dự án × bộ môn | `project_discipline_status.status_text`, nhập tay qua `PUT /api/dashboard/discipline-board/status` | Không tính tự động. Người sửa: system_admin, PM (`projects.admin_id`), leader dự án |
 
 ## Schema
 

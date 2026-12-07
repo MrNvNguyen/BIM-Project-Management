@@ -1,4 +1,4 @@
-// ===================================================
+﻿// ===================================================
 // BIM Project Management System - Main API
 // ===================================================
 import { Hono } from 'hono'
@@ -49,6 +49,13 @@ import {
   TASK_OPEN_TOTAL_SQL,
   TASK_OVERDUE_SQL,
 } from './finance'
+import {
+  buildDisciplineBoard,
+  DISCIPLINE_STATUS_MAX_LENGTH,
+  departmentToBoardGroup,
+  isBoardGroupKey,
+  normalizeProjectPriority,
+} from './discipline-board'
 import {
   registerDesignRoutes,
   taskRequiresHstk,
@@ -1968,7 +1975,7 @@ app.get('/api/projects', authMiddleware, async (c) => {
         p.id, p.code, p.name, p.description, p.client, p.project_type, p.status,
         p.start_date, p.end_date, p.location, p.admin_id, p.leader_id, p.progress,
         p.created_by, p.created_at, p.updated_at, p.management_fee_pct, p.vat_pct,
-        p.contract_value, p.budget, p.project_code_letter,
+        p.contract_value, p.budget, p.project_code_letter, p.priority,
         u1.full_name as admin_name,
         u2.full_name as leader_name,
         COALESCE(ts.total_tasks, 0) as total_tasks,
@@ -2122,6 +2129,8 @@ app.post('/api/projects', authMiddleware, async (c) => {
     const { code, name, description, client, project_type, status, start_date, end_date, budget, management_fee_pct, vat_pct, location, admin_id, leader_id, project_code_letter } = data
 
     if (!code || !name) return c.json({ error: 'Code and name required' }, 400)
+    const priority = normalizeProjectPriority(data.priority)
+    if (!priority) return c.json({ error: 'Ưu tiên dự án không hợp lệ (high | medium | low)' }, 400)
 
     const codeNorm = String(code).trim()
     const existing = await db.prepare(
@@ -2136,11 +2145,11 @@ app.post('/api/projects', authMiddleware, async (c) => {
     const feePct = Math.min(100, Math.max(0, parseFloat(management_fee_pct) || 0))
     const vatPct = Math.min(100, Math.max(0, parseFloat(vat_pct) || 0))
     const result = await db.prepare(
-      `INSERT INTO projects (code, name, description, client, project_type, status, start_date, end_date, budget, contract_value, management_fee_pct, vat_pct, location, admin_id, leader_id, project_code_letter, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO projects (code, name, description, client, project_type, status, start_date, end_date, budget, contract_value, management_fee_pct, vat_pct, location, admin_id, leader_id, project_code_letter, priority, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(codeNorm, name, description || null, client || null, project_type || 'building', status || 'planning',
       start_date || null, end_date || null, budget || 0, 0, feePct, vatPct, location || null,
-      admin_id || user.id, leader_id || null, project_code_letter || codeNorm, user.id).run()
+      admin_id || user.id, leader_id || null, project_code_letter || codeNorm, priority, user.id).run()
 
     const projectId = result.meta.last_row_id
 
@@ -2224,9 +2233,14 @@ app.put('/api/projects/:id', authMiddleware, async (c) => {
     if (!proj) return c.json({ error: 'Not found' }, 404)
     if (user.role !== 'system_admin' && proj.admin_id !== user.id)
       return c.json({ error: 'Không có quyền chỉnh sửa dự án này' }, 403)
+    if (data.priority !== undefined) {
+      const priority = normalizeProjectPriority(data.priority)
+      if (!priority) return c.json({ error: 'Ưu tiên dự án không hợp lệ (high | medium | low)' }, 400)
+      data.priority = priority
+    }
     const allowedFields = user.role === 'system_admin'
-      ? ['code','name','description','client','project_type','status','start_date','end_date','management_fee_pct','vat_pct','location','admin_id','leader_id','progress','project_code_letter']
-      : ['name','description','client','project_type','status','start_date','end_date','location','leader_id','progress','project_code_letter']
+      ? ['code','name','description','client','project_type','status','start_date','end_date','management_fee_pct','vat_pct','location','admin_id','leader_id','progress','project_code_letter','priority']
+      : ['name','description','client','project_type','status','start_date','end_date','location','leader_id','progress','project_code_letter','priority']
     if (data.code !== undefined && user.role === 'system_admin') {
       const codeNorm = String(data.code).trim()
       const clash = await db.prepare(
@@ -18871,6 +18885,175 @@ async function runWeeklyBoardOverdueNotices(env: Bindings) {
 }
 
 // GET /api/weekly-board?week=YYYY-MM-DD
+// Dashboard: bảng task theo bộ môn (Kiến trúc / Kết cấu / MEPF) — chỉ đọc, không ghi (không carry tuần)
+app.get('/api/dashboard/discipline-board', authMiddleware, async (c) => {
+  try {
+    const db = c.env.DB
+    const user = c.get('user') as any
+    const access = weeklyBoardAccessSql(user)
+    const wi = getISOWeekInfo(todayInVietnam())
+    const legacyStart = legacyWeekStart(wi.weekStart)
+
+    const projects = (await db.prepare(`
+      SELECT p.id, p.code, p.name, p.priority, p.leader_id, p.admin_id
+      FROM projects p
+      WHERE p.status = 'active' AND ${access.clause}
+    `).bind(...access.params).all()).results as any[]
+
+    const empty = emptyDisciplineBoardResponse(wi)
+    if (!projects.length) return c.json(empty)
+
+    const scope = `p.status = 'active' AND ${access.clause}`
+    const [membersRes, tasksRes, weeklyRes, usersRes, statusRes] = await Promise.all([
+      db.prepare(`
+        SELECT pm.project_id, pm.user_id, pm.role
+        FROM project_members pm
+        JOIN projects p ON p.id = pm.project_id
+        WHERE ${scope}
+      `).bind(...access.params).all(),
+      db.prepare(`
+        SELECT project_id, assigned_to,
+          SUM(CASE WHEN ${TASK_OPEN_TOTAL_SQL} THEN 1 ELSE 0 END) AS total,
+          SUM(CASE WHEN ${TASK_DONE_SQL} THEN 1 ELSE 0 END) AS done,
+          SUM(CASE WHEN ${TASK_OVERDUE_SQL} THEN 1 ELSE 0 END) AS overdue
+        FROM (
+          SELECT t.project_id, t.assigned_to, t.status, t.due_date
+          FROM tasks t
+          JOIN projects p ON p.id = t.project_id
+          WHERE t.assigned_to IS NOT NULL AND ${scope}
+        )
+        GROUP BY project_id, assigned_to
+      `).bind(...access.params).all(),
+      db.prepare(`
+        SELECT wp.project_id, wpi.assignee_ids,
+          CASE WHEN wri.status = 'completed' THEN 1 ELSE 0 END AS done
+        FROM weekly_plans wp
+        JOIN projects p ON p.id = wp.project_id
+        JOIN weekly_plan_items wpi ON wpi.plan_id = wp.id
+        LEFT JOIN weekly_reports wr ON wr.plan_id = wp.id
+        LEFT JOIN weekly_report_items wri ON wri.report_id = wr.id AND wri.plan_item_id = wpi.id
+        WHERE wp.week_start IN (?, ?)
+          AND IFNULL(wpi.category, '') != 'self_report'
+          AND ${scope}
+      `).bind(wi.weekStart, legacyStart, ...access.params).all(),
+      db.prepare(`SELECT id, full_name, department FROM users WHERE is_active = 1`).all(),
+      db.prepare(`
+        SELECT s.project_id, s.discipline, s.status_text
+        FROM project_discipline_status s
+        JOIN projects p ON p.id = s.project_id
+        WHERE p.status = 'active' AND ${access.clause}
+      `).bind(...access.params).all(),
+    ])
+
+    const members = membersRes.results as any[]
+    const groups = buildDisciplineBoard({
+      projects: projects.map((p) => ({
+        id: Number(p.id), code: String(p.code || ''), name: String(p.name || ''),
+        priority: p.priority ?? null, leader_id: p.leader_id != null ? Number(p.leader_id) : null,
+        can_edit: canEditDisciplineStatus(user, p, members.filter((m) => Number(m.project_id) === Number(p.id))),
+        // Cùng quy tắc PUT /api/projects/:id
+        can_edit_priority: user.role === 'system_admin' || Number(p.admin_id) === Number(user.id),
+      })),
+      users: (usersRes.results as any[]).map((u) => ({
+        id: Number(u.id), full_name: String(u.full_name || ''), department: u.department ?? null,
+      })),
+      members: members.map((m) => ({
+        project_id: Number(m.project_id), user_id: Number(m.user_id), role: m.role ?? null,
+      })),
+      statuses: (statusRes.results as any[]).map((s) => ({
+        project_id: Number(s.project_id),
+        discipline: s.discipline,
+        status_text: s.status_text ?? null,
+      })),
+      tasks: (tasksRes.results as any[]).map((t) => ({
+        project_id: Number(t.project_id), assigned_to: Number(t.assigned_to),
+        total: Number(t.total) || 0, done: Number(t.done) || 0, overdue: Number(t.overdue) || 0,
+      })),
+      weeklyItems: (weeklyRes.results as any[]).map((w) => ({
+        project_id: Number(w.project_id),
+        assignee_ids: parseWeeklyPlanAssigneeIds(w.assignee_ids),
+        completed: Number(w.done) === 1,
+      })),
+    })
+
+    const me = (usersRes.results as any[]).find((u) => Number(u.id) === Number(user.id))
+    return c.json({
+      week: { week_number: wi.weekNumber, year: wi.year, week_start: wi.weekStart, week_end: wi.weekEnd },
+      my_group: departmentToBoardGroup(me?.department),
+      groups,
+    })
+  } catch (e: any) {
+    console.error('discipline-board error:', e)
+    return c.json({ error: 'Không tải được bảng task theo bộ môn' }, 500)
+  }
+})
+
+// Sửa cột Tình trạng: system_admin, PM (admin_id), leader dự án (leader_id hoặc member role leader).
+function canEditDisciplineStatus(
+  user: any,
+  proj: { admin_id?: unknown; leader_id?: unknown },
+  projectMembers: { user_id: unknown; role: unknown }[],
+): boolean {
+  if (user.role === 'system_admin') return true
+  const uid = Number(user.id)
+  if (Number(proj.admin_id) === uid || Number(proj.leader_id) === uid) return true
+  return projectMembers.some((m) =>
+    Number(m.user_id) === uid && ['leader', 'project_leader'].includes(String(m.role || '').trim().toLowerCase())
+  )
+}
+
+// Nhập tay tình trạng theo (dự án × bộ môn); không tính toán ở server.
+app.put('/api/dashboard/discipline-board/status', authMiddleware, async (c) => {
+  try {
+    const db = c.env.DB
+    const user = c.get('user') as any
+    const data = (await c.req.json().catch(() => ({}))) as any
+    const projectId = Number(data.project_id)
+    const discipline = String(data.discipline ?? '')
+    if (!Number.isInteger(projectId) || projectId <= 0 || !isBoardGroupKey(discipline)) {
+      return c.json({ error: 'Dữ liệu không hợp lệ' }, 400)
+    }
+    const text = data.status_text == null ? '' : String(data.status_text).trim()
+    if (text.length > DISCIPLINE_STATUS_MAX_LENGTH) {
+      return c.json({ error: `Tình trạng tối đa ${DISCIPLINE_STATUS_MAX_LENGTH} ký tự` }, 400)
+    }
+
+    const access = weeklyBoardAccessSql(user)
+    const proj = await db.prepare(
+      `SELECT p.id, p.admin_id, p.leader_id FROM projects p WHERE p.id = ? AND p.status = 'active' AND ${access.clause}`
+    ).bind(projectId, ...access.params).first() as any
+    if (!proj) return c.json({ error: 'Not found' }, 404)
+
+    const memberRows = (await db.prepare(
+      `SELECT user_id, role FROM project_members WHERE project_id = ?`
+    ).bind(projectId).all()).results as any[]
+    if (!canEditDisciplineStatus(user, proj, memberRows)) {
+      return c.json({ error: 'Không có quyền cập nhật tình trạng dự án này' }, 403)
+    }
+
+    await db.prepare(`
+      INSERT INTO project_discipline_status (project_id, discipline, status_text, updated_by, updated_at)
+      VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(project_id, discipline) DO UPDATE SET
+        status_text = excluded.status_text,
+        updated_by = excluded.updated_by,
+        updated_at = excluded.updated_at
+    `).bind(projectId, discipline, text || null, Number(user.id)).run()
+    return c.json({ success: true, status_text: text })
+  } catch (e: any) {
+    console.error('discipline-board status error:', e)
+    return c.json({ error: 'Không lưu được tình trạng dự án' }, 500)
+  }
+})
+
+function emptyDisciplineBoardResponse(wi: ReturnType<typeof getISOWeekInfo>) {
+  return {
+    week: { week_number: wi.weekNumber, year: wi.year, week_start: wi.weekStart, week_end: wi.weekEnd },
+    my_group: null,
+    groups: buildDisciplineBoard({ projects: [], users: [], members: [], tasks: [], weeklyItems: [] }),
+  }
+}
+
 app.get('/api/weekly-board', authMiddleware, async (c) => {
   try {
     const db = c.env.DB

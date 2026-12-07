@@ -982,7 +982,7 @@ function logout() {
 // ================================================================
 // Valid pages that can be deep-linked via URL hash
 const _navigablePages = [
-  'dashboard', 'project-dashboard', 'weekly-board', 'projects', 'tasks', 'timesheet', 'gantt', 'costs',
+  'dashboard', 'project-dashboard', 'weekly-board', 'discipline-board', 'projects', 'tasks', 'timesheet', 'gantt', 'costs',
   'assets', 'depreciation', 'users', 'profile', 'email-admin',
   'productivity', 'finance-project', 'labor-cost', 'cost-types',
   'system-config', 'analytics', 'legal', 'leave', 'executive-dashboard'
@@ -1109,7 +1109,7 @@ function navigate(page, opts = {}) {
   if (navEl) navEl.classList.add('active')
 
   const breadcrumbs = {
-    dashboard: 'Dashboard', 'project-dashboard': 'Dashboard dự án', 'weekly-board': 'Kế hoạch tuần', projects: 'Dự án', 'project-detail': 'Chi tiết dự án',
+    dashboard: 'Dashboard', 'project-dashboard': 'Dashboard dự án', 'weekly-board': 'Kế hoạch tuần', 'discipline-board': 'Tình trạng dự án', projects: 'Dự án', 'project-detail': 'Chi tiết dự án',
     tasks: 'Công việc', timesheet: 'Timesheet', gantt: 'Tiến độ Gantt',
     costs: 'Chi phí & Doanh thu', assets: 'Tài sản', depreciation: 'Khấu hao tài sản',
     users: 'Nhân sự', profile: 'Hồ sơ', 'email-admin': 'Email Thông báo',
@@ -1176,6 +1176,7 @@ function navigate(page, opts = {}) {
   }
   else if (page === 'leave') loadLeaveRequests()
   else if (page === 'weekly-board') loadWeeklyBoardPage()
+  else if (page === 'discipline-board') loadDashDisciplineBoard()
 
   closeAllDropdowns()
   closeMobileDrawer()
@@ -3906,6 +3907,7 @@ function openProjectModal(project = null) {
   // Update budget preview
   updateProjectBudgetPreview()
   $('projectStatus').value = project?.status || 'planning'
+  if ($('projectPriority')) $('projectPriority').value = project?.priority || 'medium'
   $('projectLocation').value = project?.location || ''
 
   const admins = allUsers.filter(u => ['system_admin','project_admin','project_leader'].includes(u.role))
@@ -3927,6 +3929,7 @@ $('projectForm').addEventListener('submit', async (e) => {
     project_code_letter: $('projectCodeLetter').value.trim() || $('projectCode').value.trim(),
     description: $('projectDesc').value, client: canonicalProjectClient($('projectClient').value),
     project_type: $('projectType').value, status: $('projectStatus').value,
+    priority: $('projectPriority')?.value || 'medium',
     start_date: $('projectStartDate').value, end_date: $('projectEndDate').value,
     vat_pct: currentUser?.role === 'system_admin' ? (parseFloat($('projectVatPct')?.value) || 0) : undefined,
     management_fee_pct: currentUser?.role === 'system_admin' ? (parseFloat($('projectMgmtFeePct')?.value) || 0) : undefined,
@@ -16213,6 +16216,140 @@ function toggleDashboardWidgets() {
 function toggleWidget(id, visible) {
   const el = $(id)
   if (el) el.style.display = visible === false ? 'none' : ''
+}
+
+// ================================================================
+// TRANG RIÊNG — Tình trạng dự án theo bộ môn (Kiến trúc / Kết cấu / MEPF)
+// ================================================================
+let _dashDiscData = null
+let _dashDiscTab = null
+
+function setDashDiscTab(key) {
+  _dashDiscTab = key
+  renderDashDisciplineBoard()
+}
+
+async function loadDashDisciplineBoard() {
+  const body = $('dashDiscBody')
+  if (!body) return
+  if (body && !_dashDiscData) body.textContent = 'Đang tải…'
+  try {
+    _dashDiscData = await api('/dashboard/discipline-board')
+    if (!_dashDiscTab) _dashDiscTab = _dashDiscData.my_group || 'architecture'
+    renderDashDisciplineBoard()
+  } catch (e) {
+    if (body) body.textContent = 'Không tải được tình trạng dự án.'
+  }
+}
+
+function discAutosize(el) {
+  el.style.height = 'auto'
+  el.style.height = el.scrollHeight + 'px'
+}
+
+async function saveDashDiscStatus(input) {
+  const projectId = Number(input.dataset.pid)
+  const discipline = input.dataset.group
+  const text = input.value.trim()
+  const row = (_dashDiscData?.groups || []).find((g) => g.key === discipline)?.rows.find((r) => r.project_id === projectId)
+  const previous = row?.status_text || ''
+  input.disabled = true
+  try {
+    await api('/dashboard/discipline-board/status', {
+      method: 'put',
+      data: { project_id: projectId, discipline, status_text: text },
+    })
+    if (row) row.status_text = text
+    input.value = text
+    discAutosize(input)
+    toast('Đã lưu tình trạng', 'success')
+  } catch (e) {
+    input.value = previous
+    discAutosize(input)
+    toast('Lỗi lưu tình trạng: ' + (e.response?.data?.error || e.message), 'error')
+  } finally {
+    input.disabled = false
+  }
+}
+
+// Ưu tiên là cột projects.priority — đổi ở đây cũng là đổi ở form dự án.
+async function saveDashDiscPriority(select) {
+  const projectId = Number(select.dataset.pid)
+  const priority = select.value
+  select.disabled = true
+  try {
+    await api(`/projects/${projectId}`, { method: 'put', data: { priority } })
+    _projectsCacheAt = 0
+    _projectsCacheKind = ''
+    toast('Đã cập nhật ưu tiên dự án', 'success')
+    await loadDashDisciplineBoard() // sắp xếp lại theo ưu tiên mới
+  } catch (e) {
+    select.value = select.dataset.prev
+    select.disabled = false
+    toast('Lỗi đổi ưu tiên: ' + (e.response?.data?.error || e.message), 'error')
+  }
+}
+
+function renderDashDisciplineBoard() {
+  const body = $('dashDiscBody')
+  const data = _dashDiscData
+  if (!body || !data) return
+  const group = (data.groups || []).find((g) => g.key === _dashDiscTab) || (data.groups || [])[0]
+  document.querySelectorAll('#dashDiscTabs [data-group]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.group === group?.key)
+  })
+  const wk = data.week
+  if ($('dashDiscWeekLabel') && wk) {
+    $('dashDiscWeekLabel').textContent =
+      `Dự án đang hoạt động · theo ưu tiên · Tuần ${wk.week_number} (${wk.week_start} → ${wk.week_end})`
+  }
+  if (!group || !group.rows.length) {
+    body.innerHTML = '<div class="text-xs text-gray-400 py-4 text-center">Chưa có dự án đang hoạt động.</div>'
+    return
+  }
+  const people = (list) => list.length
+    ? list.map((p) => escHtml(p.name)).join(', ')
+    : '<span class="disc-sub">—</span>'
+  const rowsHtml = group.rows.map((r) => {
+    const pct = r.progress_pct == null ? '—' : `${r.progress_pct}%`
+    return `<tr>
+      <td class="disc-num">${r.stt}</td>
+      <td><div class="font-medium">${escHtml(r.project_name)}</div><div class="disc-sub">${escHtml(r.project_code)}</div></td>
+      <td class="disc-num">${r.can_edit_priority
+        ? `<select class="disc-prio-select disc-prio ${escHtml(r.priority)}" data-pid="${r.project_id}" data-prev="${escHtml(r.priority)}" onchange="saveDashDiscPriority(this)">
+            <option value="high" ${r.priority === 'high' ? 'selected' : ''}>Cao</option>
+            <option value="medium" ${r.priority === 'medium' ? 'selected' : ''}>Trung bình</option>
+            <option value="low" ${r.priority === 'low' ? 'selected' : ''}>Thấp</option>
+          </select>`
+        : `<span class="disc-prio ${escHtml(r.priority)}">${escHtml(r.priority_label)}</span>`}</td>
+      <td>${people(r.leaders)}</td>
+      <td>${people(r.supporters)}</td>
+      <td>${r.can_edit
+        ? `<textarea class="disc-status-input" rows="1" maxlength="500" placeholder="Nhập tình trạng…" data-pid="${r.project_id}" data-group="${escHtml(group.key)}" oninput="discAutosize(this)" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();this.blur()}" onchange="saveDashDiscStatus(this)">${escHtml(r.status_text)}</textarea>`
+        : (r.status_text ? `<div class="disc-status-text">${escHtml(r.status_text)}</div>` : '<span class="disc-sub">—</span>')}</td>
+      <td class="disc-num">${r.weekly.total ? `${r.weekly.done}/${r.weekly.total}` : '—'}</td>
+      <td class="disc-num">${r.tasks.total ? `${r.tasks.done}/${r.tasks.total}` : '—'}${r.tasks.overdue ? `<div class="disc-sub" style="color:#dc2626">${r.tasks.overdue} trễ</div>` : ''}</td>
+      <td class="disc-num font-semibold">${pct}</td>
+    </tr>`
+  }).join('')
+  const summaryHtml = group.summary.length
+    ? group.summary.map((s) =>
+        `<tr><td>${escHtml(s.name)}</td><td class="disc-num">${s.main}</td><td class="disc-num">${s.support}</td></tr>`
+      ).join('')
+    : '<tr><td colspan="3" class="disc-sub">Chưa có nhân sự</td></tr>'
+  body.innerHTML = `<div class="disc-layout">
+    <div class="disc-scroll"><table class="disc-table">
+      <thead><tr>
+        <th>STT</th><th>Dự án</th><th>Ưu tiên</th><th>Phụ trách chính</th><th>Hỗ trợ</th>
+        <th>Tình trạng</th><th>Tuần này</th><th>Task</th><th>Tiến độ</th>
+      </tr></thead><tbody>${rowsHtml}</tbody>
+    </table></div>
+    <div class="disc-summary"><table>
+      <thead><tr><th>Nhân sự</th><th>Chính</th><th>Phụ</th></tr></thead>
+      <tbody>${summaryHtml}</tbody>
+    </table></div>
+  </div>`
+  body.querySelectorAll('textarea.disc-status-input').forEach(discAutosize)
 }
 
 // ================================================================
