@@ -16383,23 +16383,23 @@ function renderDashDisciplineBoard() {
   const rowsHtml = visibleRows.map((r) => {
     const pct = r.progress_pct == null ? '—' : `${r.progress_pct}%`
     return `<tr>
-      <td class="disc-num">${r.stt}</td>
-      <td><button type="button" class="disc-proj-link" title="Mở dự án" onclick="openProjectDetail(${Number(r.project_id)})">${escHtml(r.project_name)}</button><div class="disc-sub">${escHtml(r.project_code)}</div></td>
-      <td class="disc-num">${r.can_edit_priority
+      <td class="disc-num" data-label="STT">${r.stt}</td>
+      <td data-label="Dự án"><button type="button" class="disc-proj-link" title="Mở dự án" onclick="openProjectDetail(${Number(r.project_id)})">${escHtml(r.project_name)}</button><div class="disc-sub">${escHtml(r.project_code)}</div></td>
+      <td class="disc-num" data-label="Ưu tiên">${r.can_edit_priority
         ? `<select class="disc-prio-select disc-prio ${escHtml(r.priority)}" data-pid="${r.project_id}" data-prev="${escHtml(r.priority)}" onchange="saveDashDiscPriority(this)">
             <option value="high" ${r.priority === 'high' ? 'selected' : ''}>Cao</option>
             <option value="medium" ${r.priority === 'medium' ? 'selected' : ''}>Trung bình</option>
             <option value="low" ${r.priority === 'low' ? 'selected' : ''}>Thấp</option>
           </select>`
         : `<span class="disc-prio ${escHtml(r.priority)}">${escHtml(r.priority_label)}</span>`}</td>
-      <td>${people(r.leaders)}</td>
-      <td>${people(r.supporters)}</td>
-      <td>${r.can_edit
+      <td data-label="Phụ trách chính">${people(r.leaders)}</td>
+      <td data-label="Hỗ trợ">${people(r.supporters)}</td>
+      <td data-label="Tình trạng">${r.can_edit
         ? `<textarea class="disc-status-input" rows="1" maxlength="500" placeholder="Nhập tình trạng…" data-pid="${r.project_id}" data-group="${escHtml(group.key)}" oninput="discAutosize(this)" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();this.blur()}" onchange="saveDashDiscStatus(this)">${escHtml(r.status_text)}</textarea>`
         : (r.status_text ? `<div class="disc-status-text">${escHtml(r.status_text)}</div>` : '<span class="disc-sub">—</span>')}</td>
-      <td class="disc-num">${r.weekly.total ? `${r.weekly.done}/${r.weekly.total}` : '—'}</td>
-      <td class="disc-num">${r.tasks.total ? `${r.tasks.done}/${r.tasks.total}` : '—'}${r.tasks.overdue ? `<div class="disc-sub" style="color:#dc2626">${r.tasks.overdue} trễ</div>` : ''}</td>
-      <td class="disc-num font-semibold">${pct}</td>
+      <td class="disc-num" data-label="Tuần này">${r.weekly.total ? `${r.weekly.done}/${r.weekly.total}` : '—'}</td>
+      <td class="disc-num" data-label="Task">${r.tasks.total ? `${r.tasks.done}/${r.tasks.total}` : '—'}${r.tasks.overdue ? `<div class="disc-sub" style="color:#dc2626">${r.tasks.overdue} trễ</div>` : ''}</td>
+      <td class="disc-num font-semibold" data-label="Tiến độ">${pct}</td>
     </tr>`
   }).join('')
   const summaryHtml = group.summary.length
@@ -29330,12 +29330,12 @@ function renderWeeklyBoardRow(it) {
     ? `<button type="button" class="text-red-400 hover:text-red-600 text-xs" title="Xóa việc" onclick="deleteWeeklyBoardItem(${it.id})"><i class="fas fa-trash"></i></button>`
     : ''
   return `<tr class="hover:bg-gray-50">
-    <td class="py-2 px-3 text-xs">${escHtml(it.description)}${weeklyBoardLateBadge(it)}</td>
-    <td class="py-2 px-3 text-xs">${weeklyBoardAssigneeCell(it)}</td>
-    <td class="py-2 px-3 text-xs wb-col-date${it.overdue ? ' wb-date-late' : ''}">${it.target_date ? fmtDate(it.target_date) : '—'}</td>
-    <td class="py-2 px-3 wb-result-cell">${weeklyBoardResultControl(it)}</td>
-    <td class="py-2 px-3 wb-col-status">${statusCell}</td>
-    <td class="py-2 px-3 wb-col-act">${delBtn}</td>
+    <td class="py-2 px-3 text-xs" data-label="Việc">${escHtml(it.description)}${weeklyBoardLateBadge(it)}</td>
+    <td class="py-2 px-3 text-xs" data-label="Người PT">${weeklyBoardAssigneeCell(it)}</td>
+    <td class="py-2 px-3 text-xs wb-col-date${it.overdue ? ' wb-date-late' : ''}" data-label="Hạn">${it.target_date ? fmtDate(it.target_date) : '—'}</td>
+    <td class="py-2 px-3 wb-result-cell" data-label="Kết quả">${weeklyBoardResultControl(it)}</td>
+    <td class="py-2 px-3 wb-col-status" data-label="Trạng thái">${statusCell}</td>
+    <td class="py-2 px-3 wb-col-act" data-label="">${delBtn}</td>
   </tr>`
 }
 
@@ -29582,12 +29582,12 @@ function renderWeeklyBoardSelfRow(it) {
     ? `<button type="button" class="text-red-400 hover:text-red-600 text-xs" title="Xóa báo cáo" onclick="deleteWeeklyBoardItem(${it.id})"><i class="fas fa-trash"></i></button>`
     : ''
   return `<tr>
-    <td class="py-2 px-3 text-xs font-medium">${escHtml(weeklyBoardProjectLabel(it))}</td>
-    <td class="py-2 px-3 text-xs">${escHtml(it.description)}</td>
-    <td class="py-2 px-3 text-xs">${weeklyBoardAssigneeChips(it)}</td>
-    <td class="py-2 px-3 wb-result-cell">${resultCell}</td>
-    <td class="py-2 px-3 wb-col-status">${statusCell}</td>
-    <td class="py-2 px-3 wb-col-act">${delBtn}</td>
+    <td class="py-2 px-3 text-xs font-medium" data-label="Dự án">${escHtml(weeklyBoardProjectLabel(it))}</td>
+    <td class="py-2 px-3 text-xs" data-label="Nội dung">${escHtml(it.description)}</td>
+    <td class="py-2 px-3 text-xs" data-label="Người báo cáo">${weeklyBoardAssigneeChips(it)}</td>
+    <td class="py-2 px-3 wb-result-cell" data-label="Kết quả">${resultCell}</td>
+    <td class="py-2 px-3 wb-col-status" data-label="Trạng thái">${statusCell}</td>
+    <td class="py-2 px-3 wb-col-act" data-label="">${delBtn}</td>
   </tr>`
 }
 
