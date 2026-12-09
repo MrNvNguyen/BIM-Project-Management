@@ -7145,6 +7145,12 @@
             <button onclick="openImportExcelModal()" id="btnImportExcel" class="btn-secondary" title="Import từ file Excel" style="display:none">
               <i class="fas fa-file-excel mr-1" style="color:#1d6f42"></i>Import Excel
             </button>
+            <button onclick="exportLegalContractsPaymentsExcel()" id="btnExportLegalContracts" class="btn-secondary" title="Xuất Excel gói thầu, giá trị HĐ và tình trạng thanh toán (tất cả dự án)">
+              <i class="fas fa-file-export mr-1" style="color:#1d6f42"></i>Xuất HĐ &amp; TT
+            </button>
+            <button onclick="openLegalContractsImportModal()" id="btnImportLegalContracts" class="btn-secondary" title="Import Excel gói thầu, giá trị HĐ và tình trạng thanh toán (tất cả dự án)" style="display:none">
+              <i class="fas fa-file-import mr-1" style="color:#1d6f42"></i>Import HĐ &amp; TT
+            </button>
             <button onclick="openLegalSyncModal()" id="btnLegalSync" class="btn-secondary" title="Đồng bộ hồ sơ pháp lý từ deployment khác" style="display:none">
               <i class="fas fa-cloud-download-alt mr-1"></i>Đồng bộ
             </button>
@@ -9523,7 +9529,7 @@
 </div>
 
 <!-- Zoom prevention + chart resize handler -->
-<script src="/static/app.js?v=20261208a"></script>
+<script src="/static/app.js?v=20261209a"></script>
 <script src="/static/design-hstk.js?v=20261008h"></script>
 <script>
   // Lazy-load executive dashboard chỉ khi vào trang PMO
@@ -10354,6 +10360,38 @@ document.addEventListener('keydown', function(e) {
           <i class="fas fa-sync mr-1"></i>Đồng bộ
         </button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: Import Excel - Gói thầu & Tình trạng thanh toán (tất cả dự án) -->
+<div id="legalContractsImportModal" class="modal-overlay" onclick="if(event.target===this)closeModal('legalContractsImportModal')">
+  <div class="modal-box" style="max-width:560px">
+    <div class="flex justify-between items-center mb-4">
+      <h3 class="font-bold text-gray-800 text-base">
+        <i class="fas fa-file-excel text-green-600 mr-2"></i>Import Gói thầu &amp; Thanh toán (tất cả dự án)
+      </h3>
+      <button type="button" onclick="closeModal('legalContractsImportModal')" class="text-gray-400 hover:text-gray-600"><i class="fas fa-times"></i></button>
+    </div>
+    <p class="text-xs text-gray-500 mb-3">
+      File Excel gồm 2 sheet: <b>Gói thầu</b> và <b>Thanh toán</b>, đối chiếu dự án theo cột <b>Mã dự án</b>.
+      Dòng trùng sẽ được cập nhật, dòng chưa có sẽ được thêm mới.
+    </p>
+    <div class="mb-3">
+      <button type="button" onclick="downloadLegalContractsTemplate()" class="btn-secondary text-xs">
+        <i class="fas fa-download mr-1"></i>Tải file mẫu (.xlsx)
+      </button>
+    </div>
+    <div class="mb-4">
+      <label class="label">Chọn file Excel (.xlsx, .xls)</label>
+      <input type="file" id="legalContractsImportFile" accept=".xlsx,.xls" class="input-field text-sm">
+    </div>
+    <div id="legalContractsImportResult" class="hidden mb-4 text-xs"></div>
+    <div class="flex justify-end gap-2">
+      <button type="button" onclick="closeModal('legalContractsImportModal')" class="btn-secondary text-sm">Đóng</button>
+      <button type="button" id="btnRunLegalContractsImport" onclick="executeLegalContractsImport()" class="btn-primary text-sm">
+        <i class="fas fa-upload mr-1"></i>Thực hiện Import
+      </button>
     </div>
   </div>
 </div>

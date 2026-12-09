@@ -57,6 +57,14 @@ import {
   normalizeProjectPriority,
 } from './discipline-board'
 import {
+  normalizeIsoDate,
+  normalizeMoney,
+  normalizePaymentStatus,
+  normalizeSignedFlag,
+  PAYMENT_STATUS_LABEL,
+  paymentUpsertKey,
+} from './legal-excel'
+import {
   registerDesignRoutes,
   taskRequiresHstk,
   HSTK_REQUIRED_BODY,
@@ -16461,6 +16469,253 @@ app.get('/api/finance/revenue-audit', authMiddleware, adminOnly, async (c) => {
 // ===================================================
 // IMPORT EXCEL - Hồ Sơ Pháp Lý
 // ===================================================
+
+// GET /api/legal/contracts-payments/export — Xuất Excel Gói thầu & Tình trạng thanh toán (tất cả dự án có quyền xem)
+app.get('/api/legal/contracts-payments/export', authMiddleware, async (c) => {
+  const user = c.get('user') as any
+  const db = c.env.DB
+  try {
+    const access = weeklyBoardAccessSql(user)
+    const [pkgRes, payRes] = await Promise.all([
+      db.prepare(`
+        SELECT p.code AS project_code, p.name AS project_name,
+               lp.id, lp.project_id, lp.code, lp.name, lp.contract_signed,
+               lp.start_date, lp.end_date, lp.contract_value
+        FROM legal_packages lp
+        JOIN projects p ON p.id = lp.project_id
+        WHERE ${access.clause}
+        ORDER BY p.code COLLATE NOCASE, lp.sort_order, lp.id
+      `).bind(...access.params).all(),
+      db.prepare(`
+        SELECT p.code AS project_code, p.name AS project_name,
+               lp.name AS package_name,
+               pr.id, pr.project_id, pr.package_id, pr.payment_phase, pr.request_number,
+               pr.description, pr.request_date, pr.amount, pr.status,
+               pr.paid_amount, pr.paid_date, pr.invoice_number, pr.invoice_date, pr.notes
+        FROM payment_requests pr
+        JOIN projects p ON p.id = pr.project_id
+        LEFT JOIN legal_packages lp ON lp.id = pr.package_id
+        WHERE ${access.clause}
+        ORDER BY p.code COLLATE NOCASE, pr.id
+      `).bind(...access.params).all(),
+    ])
+    const packages = (pkgRes.results as any[]).map((r) => ({
+      project_code: r.project_code || '',
+      project_name: r.project_name || '',
+      code: r.code || '',
+      name: r.name || '',
+      contract_signed: Number(r.contract_signed) === 1 ? 'Đã ký' : 'Chưa ký',
+      start_date: r.start_date || '',
+      end_date: r.end_date || '',
+      contract_value: Number(r.contract_value) || 0,
+    }))
+    const payments = (payRes.results as any[]).map((r) => ({
+      project_code: r.project_code || '',
+      project_name: r.project_name || '',
+      package_name: r.package_name || '',
+      payment_phase: r.payment_phase || '',
+      request_number: r.request_number || '',
+      description: r.description || '',
+      request_date: r.request_date || '',
+      amount: Number(r.amount) || 0,
+      status: PAYMENT_STATUS_LABEL[(r.status as keyof typeof PAYMENT_STATUS_LABEL) || 'pending'] || r.status || 'Chờ thanh toán',
+      paid_amount: Number(r.paid_amount) || 0,
+      paid_date: r.paid_date || '',
+      invoice_number: r.invoice_number || '',
+      invoice_date: r.invoice_date || '',
+      notes: r.notes || '',
+    }))
+    return c.json({ packages, payments })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
+// POST /api/legal/contracts-payments/import — Import Excel (upsert) Gói thầu & Tình trạng thanh toán
+app.post('/api/legal/contracts-payments/import', authMiddleware, async (c) => {
+  const user = c.get('user') as any
+  if (!hasLegalGlobalWriteRole(user)) {
+    return c.json({ error: 'Chỉ system_admin hoặc project_admin mới được import gói thầu & thanh toán' }, 403)
+  }
+  const db = c.env.DB
+  try {
+    const body = (await c.req.json().catch(() => ({}))) as any
+    const pkgRows = Array.isArray(body.packages) ? body.packages : []
+    const payRows = Array.isArray(body.payments) ? body.payments : []
+    if (!pkgRows.length && !payRows.length) {
+      return c.json({ error: 'File không có dữ liệu gói thầu hoặc thanh toán' }, 400)
+    }
+
+    const [projRes, existingPkgRes, existingPayRes] = await Promise.all([
+      db.prepare('SELECT id, code, COALESCE(vat_pct, 0) AS vat_pct FROM projects').all(),
+      db.prepare('SELECT id, project_id, name, sort_order FROM legal_packages').all(),
+      db.prepare('SELECT id, project_id, request_number, payment_phase, description, revenue_id FROM payment_requests').all(),
+    ])
+
+    const projectByCode = new Map<string, { id: number; vat_pct: number }>()
+    for (const p of projRes.results as any[]) {
+      const k = String(p.code || '').trim().toLowerCase()
+      if (k) projectByCode.set(k, { id: Number(p.id), vat_pct: Math.min(100, Math.max(0, Number(p.vat_pct) || 0)) })
+    }
+
+    const pkgByKey = new Map<string, number>()
+    const maxSortByProject = new Map<number, number>()
+    for (const lp of existingPkgRes.results as any[]) {
+      const pid = Number(lp.project_id)
+      const k = `${pid}:${String(lp.name || '').trim().toLowerCase()}`
+      pkgByKey.set(k, Number(lp.id))
+      const curMax = maxSortByProject.get(pid) || 0
+      if (Number(lp.sort_order) > curMax) maxSortByProject.set(pid, Number(lp.sort_order))
+    }
+
+    const payByKey = new Map<string, { id: number; revenue_id: number | null }>()
+    for (const pr of existingPayRes.results as any[]) {
+      const k = paymentUpsertKey(Number(pr.project_id), pr.request_number, pr.payment_phase, pr.description)
+      payByKey.set(k, { id: Number(pr.id), revenue_id: pr.revenue_id ? Number(pr.revenue_id) : null })
+    }
+
+    const errors: string[] = []
+    const affectedProjects = new Set<number>()
+    let packages_created = 0
+    let packages_updated = 0
+    let payments_created = 0
+    let payments_updated = 0
+
+    // 1. Upsert gói thầu
+    for (let i = 0; i < pkgRows.length; i++) {
+      const r = pkgRows[i] || {}
+      const rowNum = i + 2
+      const pCode = String(r.project_code || '').trim()
+      const name = String(r.name || '').trim()
+      if (!pCode && !name) continue
+      const proj = projectByCode.get(pCode.toLowerCase())
+      if (!proj) { errors.push(`Gói thầu dòng ${rowNum}: Không tìm thấy mã dự án "${pCode}"`); continue }
+      if (!name) { errors.push(`Gói thầu dòng ${rowNum}: Thiếu tên gói thầu`); continue }
+
+      const code = String(r.code || '').trim() || null
+      const contract_signed = normalizeSignedFlag(r.contract_signed)
+      const start_date = normalizeIsoDate(r.start_date)
+      const end_date = normalizeIsoDate(r.end_date)
+      const contract_value = normalizeMoney(r.contract_value)
+      const key = `${proj.id}:${name.toLowerCase()}`
+      const existingId = pkgByKey.get(key)
+
+      if (existingId) {
+        await db.prepare(`
+          UPDATE legal_packages
+          SET code = ?, start_date = ?, end_date = ?, contract_value = ?, contract_signed = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).bind(code, start_date, end_date, contract_value, contract_signed, existingId).run()
+        packages_updated++
+      } else {
+        const nextSort = (maxSortByProject.get(proj.id) || 0) + 1
+        maxSortByProject.set(proj.id, nextSort)
+        const ins = await db.prepare(`
+          INSERT INTO legal_packages (project_id, name, package_type, sort_order, code, start_date, end_date, contract_value, contract_signed)
+          VALUES (?, ?, 'custom', ?, ?, ?, ?, ?, ?)
+        `).bind(proj.id, name, nextSort, code, start_date, end_date, contract_value, contract_signed).run()
+        pkgByKey.set(key, ins.meta.last_row_id as number)
+        packages_created++
+      }
+      affectedProjects.add(proj.id)
+    }
+
+    for (const pid of affectedProjects) {
+      await syncProjectContractFromPackages(db, pid)
+    }
+
+    // 2. Upsert tình trạng thanh toán
+    for (let i = 0; i < payRows.length; i++) {
+      const r = payRows[i] || {}
+      const rowNum = i + 2
+      const pCode = String(r.project_code || '').trim()
+      const description = String(r.description || '').trim()
+      if (!pCode && !description) continue
+      const proj = projectByCode.get(pCode.toLowerCase())
+      if (!proj) { errors.push(`Thanh toán dòng ${rowNum}: Không tìm thấy mã dự án "${pCode}"`); continue }
+      if (!description) { errors.push(`Thanh toán dòng ${rowNum}: Thiếu nội dung / mô tả`); continue }
+
+      const status = normalizePaymentStatus(r.status)
+      if (!status) { errors.push(`Thanh toán dòng ${rowNum}: Trạng thái không hợp lệ "${r.status}"`); continue }
+
+      const pkgName = String(r.package_name || '').trim()
+      let packageId: number | null = null
+      if (pkgName) {
+        packageId = pkgByKey.get(`${proj.id}:${pkgName.toLowerCase()}`) || null
+        if (!packageId) {
+          errors.push(`Thanh toán dòng ${rowNum}: Không tìm thấy gói thầu "${pkgName}" trong dự án "${pCode}" (vẫn lưu không gắn gói)`)
+        }
+      }
+
+      const payment_phase = String(r.payment_phase || '').trim() || null
+      const request_number = String(r.request_number || '').trim() || null
+      const request_date = normalizeIsoDate(r.request_date)
+      const amount = normalizeMoney(r.amount)
+      const paid_amount = normalizeMoney(r.paid_amount)
+      const paid_date = normalizeIsoDate(r.paid_date)
+      const invoice_number = String(r.invoice_number || '').trim() || null
+      const invoice_date = normalizeIsoDate(r.invoice_date)
+      const notes = String(r.notes || '').trim() || null
+
+      const key = paymentUpsertKey(proj.id, request_number, payment_phase, description)
+      const existing = payByKey.get(key)
+      let paymentId: number
+      let revenueId: number | null = existing?.revenue_id ?? null
+
+      if (existing) {
+        paymentId = existing.id
+        await db.prepare(`
+          UPDATE payment_requests
+          SET package_id = ?, payment_phase = ?, request_number = ?, description = ?,
+              request_date = ?, amount = ?, status = ?, paid_amount = ?, paid_date = ?,
+              invoice_number = ?, invoice_date = ?, notes = ?, vat_pct = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).bind(
+          packageId, payment_phase, request_number, description,
+          request_date, amount, status, paid_amount, paid_date,
+          invoice_number, invoice_date, notes, proj.vat_pct, paymentId
+        ).run()
+        payments_updated++
+      } else {
+        const ins = await db.prepare(`
+          INSERT INTO payment_requests
+            (project_id, package_id, request_number, description, request_date, amount, currency,
+             status, paid_amount, paid_date, invoice_number, invoice_date, payment_phase, notes, vat_pct, created_by)
+          VALUES (?, ?, ?, ?, ?, ?, 'VND', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).bind(
+          proj.id, packageId, request_number, description, request_date, amount,
+          status, paid_amount, paid_date, invoice_number, invoice_date, payment_phase, notes, proj.vat_pct, user.id
+        ).run()
+        paymentId = ins.meta.last_row_id as number
+        payByKey.set(key, { id: paymentId, revenue_id: null })
+        payments_created++
+      }
+
+      const syncedRevId = await syncPaymentToRevenue(db, {
+        id: paymentId, project_id: proj.id, description,
+        amount, paid_amount, currency: 'VND',
+        paid_date, invoice_number, payment_phase, status,
+        revenue_id: revenueId, notes, vat_pct: proj.vat_pct,
+        request_date, created_at: null,
+      }, user.id)
+      if (syncedRevId && syncedRevId !== revenueId) {
+        await db.prepare('UPDATE payment_requests SET revenue_id = ? WHERE id = ?')
+          .bind(syncedRevId, paymentId).run()
+      }
+    }
+
+    return c.json({
+      success: true,
+      packages_created,
+      packages_updated,
+      payments_created,
+      payments_updated,
+      errors,
+    })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
 
 // POST /api/legal/import-excel/:projectId
 // Body: multipart/form-data { file: .xlsx }

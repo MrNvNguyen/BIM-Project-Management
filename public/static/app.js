@@ -16219,6 +16219,162 @@ function toggleWidget(id, visible) {
 }
 
 // ================================================================
+// XUẤT / IMPORT EXCEL: Gói thầu (giá trị HĐ) & Tình trạng thanh toán (tất cả dự án)
+// ================================================================
+const LEGAL_PKG_HEADERS = [
+  'Mã dự án', 'Tên dự án', 'Mã gói thầu', 'Tên gói thầu',
+  'Đã ký HĐ', 'Ngày ký', 'Ngày kết thúc', 'Giá trị HĐ',
+]
+const LEGAL_PAY_HEADERS = [
+  'Mã dự án', 'Tên dự án', 'Tên gói thầu', 'Đợt thanh toán', 'Số ĐNTT',
+  'Nội dung / Mô tả', 'Ngày ĐNTT', 'Giá trị nghiệm thu', 'Trạng thái',
+  'Đã thanh toán', 'Ngày thanh toán', 'Số hóa đơn', 'Ngày hóa đơn', 'Ghi chú',
+]
+
+async function exportLegalContractsPaymentsExcel() {
+  try {
+    await ensureXlsxLoaded()
+    const data = await api('/legal/contracts-payments/export')
+    const pkgSheet = [
+      LEGAL_PKG_HEADERS,
+      ...(data.packages || []).map((p) => [
+        p.project_code, p.project_name, p.code, p.name,
+        p.contract_signed, p.start_date, p.end_date, p.contract_value,
+      ]),
+    ]
+    const paySheet = [
+      LEGAL_PAY_HEADERS,
+      ...(data.payments || []).map((p) => [
+        p.project_code, p.project_name, p.package_name, p.payment_phase, p.request_number,
+        p.description, p.request_date, p.amount, p.status,
+        p.paid_amount, p.paid_date, p.invoice_number, p.invoice_date, p.notes,
+      ]),
+    ]
+    const wb = XLSX.utils.book_new()
+    const ws1 = XLSX.utils.aoa_to_sheet(pkgSheet)
+    ws1['!cols'] = [{ wch: 14 }, { wch: 28 }, { wch: 14 }, { wch: 26 }, { wch: 11 }, { wch: 12 }, { wch: 13 }, { wch: 16 }]
+    const ws2 = XLSX.utils.aoa_to_sheet(paySheet)
+    ws2['!cols'] = [{ wch: 14 }, { wch: 26 }, { wch: 22 }, { wch: 14 }, { wch: 14 }, { wch: 28 }, { wch: 12 }, { wch: 16 }, { wch: 18 }, { wch: 16 }, { wch: 13 }, { wch: 14 }, { wch: 12 }, { wch: 24 }]
+    XLSX.utils.book_append_sheet(wb, ws1, 'Gói thầu')
+    XLSX.utils.book_append_sheet(wb, ws2, 'Thanh toán')
+    const today = new Date().toISOString().slice(0, 10)
+    XLSX.writeFile(wb, `GoiThau_ThanhToan_${today}.xlsx`)
+    toast(`Đã xuất ${(data.packages || []).length} gói thầu & ${(data.payments || []).length} đợt thanh toán`, 'success')
+  } catch (e) {
+    toast('Lỗi xuất Excel: ' + (e.response?.data?.error || e.message), 'error')
+  }
+}
+
+async function downloadLegalContractsTemplate() {
+  await ensureXlsxLoaded()
+  const wb = XLSX.utils.book_new()
+  const ws1 = XLSX.utils.aoa_to_sheet([
+    LEGAL_PKG_HEADERS,
+    ['MA_DU_AN', '(tự khớp theo Mã dự án)', 'GT-01', 'Gói thầu BIM Kiến trúc', 'Đã ký', '2026-01-15', '2026-12-31', 1000000000],
+  ])
+  const ws2 = XLSX.utils.aoa_to_sheet([
+    LEGAL_PAY_HEADERS,
+    ['MA_DU_AN', '(tự khớp theo Mã dự án)', 'Gói thầu BIM Kiến trúc', 'Đợt 1', 'DNTT-01', 'Tạm ứng hợp đồng', '2026-02-01', 300000000, 'Đã thanh toán', 300000000, '2026-02-10', 'HD-001', '2026-02-08', ''],
+  ])
+  XLSX.utils.book_append_sheet(wb, ws1, 'Gói thầu')
+  XLSX.utils.book_append_sheet(wb, ws2, 'Thanh toán')
+  XLSX.writeFile(wb, 'Mau_GoiThau_ThanhToan.xlsx')
+}
+
+function openLegalContractsImportModal() {
+  if ($('legalContractsImportFile')) $('legalContractsImportFile').value = ''
+  if ($('legalContractsImportResult')) {
+    $('legalContractsImportResult').classList.add('hidden')
+    $('legalContractsImportResult').innerHTML = ''
+  }
+  openModal('legalContractsImportModal')
+}
+
+function _normExcelHeader(h) {
+  return String(h || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+}
+
+function _pickCol(row, aliases) {
+  for (const k of Object.keys(row)) {
+    const nk = _normExcelHeader(k)
+    if (aliases.some((a) => nk === a || nk.includes(a))) return row[k]
+  }
+  return ''
+}
+
+async function executeLegalContractsImport() {
+  const fileInput = $('legalContractsImportFile')
+  const file = fileInput?.files?.[0]
+  if (!file) { toast('Vui lòng chọn file Excel', 'error'); return }
+  const btn = $('btnRunLegalContractsImport')
+  const resBox = $('legalContractsImportResult')
+  btn.disabled = true
+  btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>Đang import...'
+  try {
+    await ensureXlsxLoaded()
+    const buf = await file.arrayBuffer()
+    const wb = XLSX.read(buf, { type: 'array' })
+    const findSheet = (keywords) => {
+      const name = wb.SheetNames.find((n) => {
+        const fn = _normExcelHeader(n)
+        return keywords.some((kw) => fn.includes(kw))
+      })
+      return name ? XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: '' }) : []
+    }
+    const rawPkgs = findSheet(['goi thau', 'package', 'hop dong'])
+    const rawPays = findSheet(['thanh toan', 'payment'])
+    const packages = rawPkgs.map((r) => ({
+      project_code: _pickCol(r, ['ma du an', 'project code']),
+      code: _pickCol(r, ['ma goi', 'package code']),
+      name: _pickCol(r, ['ten goi', 'package name']),
+      contract_signed: _pickCol(r, ['da ky', 'ky hd', 'contract signed', 'signed']),
+      start_date: _pickCol(r, ['ngay ky', 'start date']),
+      end_date: _pickCol(r, ['ngay ket thuc', 'end date']),
+      contract_value: _pickCol(r, ['gia tri hd', 'gia tri hop dong', 'contract value']),
+    }))
+    const payments = rawPays.map((r) => ({
+      project_code: _pickCol(r, ['ma du an', 'project code']),
+      package_name: _pickCol(r, ['ten goi', 'goi thau', 'package name']),
+      payment_phase: _pickCol(r, ['dot thanh toan', 'dot', 'payment phase']),
+      request_number: _pickCol(r, ['so dntt', 'request number']),
+      description: _pickCol(r, ['noi dung', 'mo ta', 'description']),
+      request_date: _pickCol(r, ['ngay dntt', 'request date']),
+      amount: _pickCol(r, ['gia tri nghiem thu', 'gia tri dntt', 'amount']),
+      status: _pickCol(r, ['trang thai', 'status']),
+      paid_amount: _pickCol(r, ['da thanh toan', 'paid amount']),
+      paid_date: _pickCol(r, ['ngay thanh toan', 'paid date']),
+      invoice_number: _pickCol(r, ['so hoa don', 'invoice number']),
+      invoice_date: _pickCol(r, ['ngay hoa don', 'invoice date']),
+      notes: _pickCol(r, ['ghi chu', 'notes']),
+    }))
+    if (!packages.length && !payments.length) {
+      throw new Error('Không tìm thấy sheet "Gói thầu" hoặc "Thanh toán" có dữ liệu')
+    }
+    const resp = await api('/legal/contracts-payments/import', {
+      method: 'post',
+      data: { packages, payments },
+    })
+    const errList = (resp.errors || []).length
+      ? `<div class="mt-2 text-amber-600 max-h-32 overflow-y-auto">${resp.errors.map((x) => `• ${escHtml(x)}`).join('<br>')}</div>`
+      : ''
+    resBox.innerHTML = `<div class="p-3 rounded-lg border border-green-500/40 bg-green-500/10">
+      <div class="font-semibold text-green-600">Import hoàn tất</div>
+      <div class="mt-1">Gói thầu: <b>+${resp.packages_created}</b> mới, <b>${resp.packages_updated}</b> cập nhật · Thanh toán: <b>+${resp.payments_created}</b> mới, <b>${resp.payments_updated}</b> cập nhật</div>
+      ${errList}
+    </div>`
+    resBox.classList.remove('hidden')
+    _projectsCacheAt = 0
+    if (typeof loadLegal === 'function') loadLegal()
+  } catch (e) {
+    resBox.innerHTML = `<div class="p-3 rounded-lg border border-red-500/40 bg-red-500/10 text-red-500">${escHtml(e.response?.data?.error || e.message)}</div>`
+    resBox.classList.remove('hidden')
+  } finally {
+    btn.disabled = false
+    btn.innerHTML = '<i class="fas fa-upload mr-1"></i>Thực hiện Import'
+  }
+}
+
+// ================================================================
 // TRANG RIÊNG — Tình trạng dự án theo bộ môn (Kiến trúc / Kết cấu / MEPF)
 // ================================================================
 let _dashDiscData = null
@@ -22066,6 +22222,9 @@ async function loadLegalProject(projectId) {
       ;['btnAddLetter', 'btnAddDoc', 'btnLetterConfig', 'btnImportExcel', 'btnLegalChangeLog'].forEach(id => { if($(id)) $(id).style.display = '' })
       if ($('btnLegalSync')) {
         $('btnLegalSync').style.display = currentUser?.role === 'system_admin' ? '' : 'none'
+      }
+      if ($('btnImportLegalContracts')) {
+        $('btnImportLegalContracts').style.display = ['system_admin', 'project_admin'].includes(currentUser?.role) ? '' : 'none'
       }
       // Khôi phục tất cả KPI cards
       const kpiCards = $('legalKPIRow')?.querySelectorAll('.kpi-card')
