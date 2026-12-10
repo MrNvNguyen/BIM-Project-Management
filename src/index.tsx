@@ -65,6 +65,14 @@ import {
   paymentUpsertKey,
 } from './legal-excel'
 import {
+  aggregatePayrollTimesheets,
+  defaultPayrollSheetMeta,
+  formatBankInfo,
+  formatGenderVn,
+  sortUsersByJoinDate,
+  standardWorkDaysInMonth,
+} from './payroll-export'
+import {
   registerDesignRoutes,
   taskRequiresHstk,
   HSTK_REQUIRED_BODY,
@@ -3736,6 +3744,93 @@ app.post('/api/timesheets/cleanup-duplicates', authMiddleware, adminOnly, async 
 })
 
 // ===================================================
+// GET /api/payroll/export-data — Dữ liệu xuất Bảng lương Excel (sheet Thong tin nhan su + sheet tháng MM.YYYY)
+app.get('/api/payroll/export-data', authMiddleware, adminOnly, async (c) => {
+  try {
+    const db = c.env.DB
+    const now = new Date()
+    const year = parseInt(c.req.query('year') || String(now.getUTCFullYear()), 10)
+    const month = parseInt(c.req.query('month') || String(now.getUTCMonth() + 1), 10)
+    if (!Number.isInteger(year) || year < 2000 || year > 2100 || !Number.isInteger(month) || month < 1 || month > 12) {
+      return c.json({ error: 'Tháng/năm không hợp lệ' }, 400)
+    }
+
+    const { start, endExclusive } = monthDateRange(year, month)
+    const [usersRes, tsRes] = await Promise.all([
+      db.prepare(`
+        SELECT id, full_name, department, job_title, gender, birthday,
+               cccd, cccd_issue_date, cccd_issue_place,
+               social_insurance_number, tax_number, address, current_address,
+               join_date, email, phone, bank_account, bank_name, bank_branch, salary_monthly
+        FROM users
+        WHERE is_active = 1
+      `).all(),
+      db.prepare(`
+        SELECT user_id, work_date, day_type, overtime_hours
+        FROM timesheets
+        WHERE work_date >= ? AND work_date < ?
+          AND IFNULL(status, '') != 'rejected'
+      `).bind(start, endExclusive).all(),
+    ])
+
+    const std = standardWorkDaysInMonth(year, month)
+    const meta = defaultPayrollSheetMeta(year, month)
+    const tsByUser = aggregatePayrollTimesheets(tsRes.results as any[])
+    const sorted = sortUsersByJoinDate(usersRes.results as any[])
+
+    const staff = sorted.map((u) => {
+      const s = tsByUser.get(Number(u.id)) || {
+        unpaid_leave_days: 0,
+        annual_leave_days: 0,
+        sick_leave_days: 0,
+        business_trip_days: 0,
+        overtime_hours: 0,
+      }
+      return {
+        id: Number(u.id),
+        full_name: String(u.full_name || '').trim(),
+        department: u.department || '',
+        company: 'OneCAD Vietnam',
+        job_title: u.job_title || '',
+        gender: formatGenderVn(u.gender),
+        birthday: normalizeIsoDate(u.birthday) || '',
+        cccd: u.cccd || '',
+        cccd_issue_date: normalizeIsoDate(u.cccd_issue_date) || '',
+        cccd_issue_place: u.cccd_issue_place || '',
+        social_insurance_number: u.social_insurance_number || '',
+        tax_number: u.tax_number || '',
+        address: u.address || '',
+        current_address: u.current_address || '',
+        join_date: normalizeIsoDate(u.join_date) || '',
+        email: u.email || '',
+        phone: u.phone || '',
+        bank_info: formatBankInfo(u.bank_account, u.bank_name, u.bank_branch),
+        salary_monthly: Number(u.salary_monthly) || 0,
+        unpaid_leave_days: s.unpaid_leave_days,
+        annual_leave_days: s.annual_leave_days,
+        sick_leave_days: s.sick_leave_days,
+        business_trip_days: s.business_trip_days,
+        overtime_hours: s.overtime_hours,
+        actual_work_days: Math.max(0, std.standardDays - s.unpaid_leave_days),
+      }
+    })
+
+    return c.json({
+      year,
+      month,
+      days_in_month: std.daysInMonth,
+      sundays: std.sundays,
+      standard_work_days: std.standardDays,
+      suggested_sheet_name: meta.sheetName,
+      suggested_title: meta.title,
+      business_trip_rate: 250000,
+      staff,
+    })
+  } catch (e: any) {
+    return c.json({ error: e.message }, 500)
+  }
+})
+
 // GET /api/timesheets/summary — aggregated totals for current filters
 // Accepts: project_id, user_id/member_id, month, year, status
 // ===================================================

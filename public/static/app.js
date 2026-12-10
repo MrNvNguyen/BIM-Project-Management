@@ -8293,9 +8293,11 @@ async function loadTimesheets() {
     const cleanupBtn = $('tsCleanupBtn')
     if (cleanupBtn) cleanupBtn.classList.toggle('hidden', !isAdmin)
 
-    // Show/hide bulk import button (chỉ system_admin)
+    // Show/hide bulk import & payroll export buttons (chỉ system_admin)
     const bulkImportBtn = $('tsBulkImportBtn')
     if (bulkImportBtn) bulkImportBtn.classList.toggle('hidden', !isAdmin)
+    const payrollExportBtn = $('tsPayrollExportBtn')
+    if (payrollExportBtn) payrollExportBtn.classList.toggle('hidden', !isAdmin)
 
     // Populate dropdowns only on first load of this page
     await initTsFilterDropdowns()
@@ -16216,6 +16218,463 @@ function toggleDashboardWidgets() {
 function toggleWidget(id, visible) {
   const el = $(id)
   if (el) el.style.display = visible === false ? 'none' : ''
+}
+
+// ================================================================
+// XUẤT BẢNG LƯƠNG EXCEL (Thong tin nhan su + sheet tháng MM.YYYY)
+// ================================================================
+let _payrollExportData = null
+
+function openPayrollExportModal(source) {
+  const mSel = $('payrollExportMonth')
+  const yInp = $('payrollExportYear')
+  if (mSel && !mSel.options.length) {
+    mSel.innerHTML = Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}">Tháng ${i + 1}</option>`).join('')
+  }
+  const now = new Date()
+  let defMonth = now.getMonth() === 0 ? 12 : now.getMonth() // mặc định tháng trước
+  let defYear = now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear()
+  if (source === 'timesheet') {
+    const m = parseInt($('tsMonthFilter')?.value || '', 10)
+    const y = parseInt($('tsYearFilter')?.value || '', 10)
+    if (m >= 1 && m <= 12) defMonth = m
+    if (y >= 2020) defYear = y
+  } else if (source === 'labor') {
+    const m = parseInt($('laborMonthFilter')?.value || '', 10)
+    const y = parseInt($('laborYearFilter')?.value || '', 10)
+    if (m >= 1 && m <= 12) defMonth = m
+    if (y >= 2020) defYear = y
+  }
+  if (mSel) mSel.value = String(defMonth)
+  if (yInp) yInp.value = String(defYear)
+  if ($('payrollExportBaseFile')) $('payrollExportBaseFile').value = ''
+  openModal('payrollExportModal')
+  refreshPayrollExportPreview()
+}
+
+async function refreshPayrollExportPreview() {
+  const month = parseInt($('payrollExportMonth')?.value || '', 10)
+  const year = parseInt($('payrollExportYear')?.value || '', 10)
+  const box = $('payrollExportPreview')
+  if (!month || !year) return
+  if (box) box.textContent = 'Đang tải dữ liệu timesheet và nhân sự…'
+  try {
+    const data = await api(`/payroll/export-data?year=${year}&month=${month}`)
+    _payrollExportData = data
+    if ($('payrollExportSheetName')) $('payrollExportSheetName').value = data.suggested_sheet_name
+    if ($('payrollExportTitle')) $('payrollExportTitle').value = data.suggested_title
+    if ($('payrollExportTripRate') && !$('payrollExportTripRate').value) {
+      $('payrollExportTripRate').value = String(data.business_trip_rate || 250000)
+    }
+    const staff = data.staff || []
+    const totalOt = Math.round(staff.reduce((s, u) => s + (u.overtime_hours || 0), 0) * 100) / 100
+    const totalTrip = staff.reduce((s, u) => s + (u.business_trip_days || 0), 0)
+    const totalUnpaid = staff.reduce((s, u) => s + (u.unpaid_leave_days || 0), 0)
+    if (box) {
+      box.innerHTML = `
+        <div><b>Nhân sự đang hoạt động:</b> ${staff.length} người (sắp xếp theo ngày vào công ty)</div>
+        <div class="mt-1"><b>Công chuẩn tháng ${month}/${year}:</b> ${data.standard_work_days} ngày (${data.days_in_month} ngày − ${data.sundays} Chủ nhật)</div>
+        <div class="mt-1"><b>Tổng hợp Timesheet:</b> ${totalUnpaid} ngày nghỉ KL · ${totalTrip} ngày công tác · ${totalOt} giờ tăng ca</div>
+      `
+    }
+  } catch (e) {
+    _payrollExportData = null
+    if (box) box.innerHTML = `<span class="text-red-500">${escHtml(e.response?.data?.error || e.message)}</span>`
+  }
+}
+
+function _payrollNormName(s) {
+  return String(s || '').trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function _payrollToExcelDate(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim())
+  if (!m) return null
+  return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])))
+}
+
+function _payrollCellText(cell) {
+  const v = cell?.value
+  if (v == null) return ''
+  if (typeof v === 'object') {
+    if (v.result != null) return String(v.result)
+    if (Array.isArray(v.richText)) return v.richText.map((x) => x.text || '').join('')
+    if (v.text != null) return String(v.text)
+    return ''
+  }
+  return String(v)
+}
+
+function _payrollIsEmpty(cell) {
+  return _payrollCellText(cell).trim() === ''
+}
+
+function _payrollCloneStyle(srcCell, dstCell) {
+  if (!srcCell?.style) return
+  try {
+    dstCell.style = JSON.parse(JSON.stringify(srcCell.style))
+  } catch (_) {}
+}
+
+async function executePayrollExportExcel() {
+  const btn = $('btnRunPayrollExport')
+  if (!_payrollExportData) {
+    await refreshPayrollExportPreview()
+    if (!_payrollExportData) return
+  }
+  const data = _payrollExportData
+  const baseFile = $('payrollExportBaseFile')?.files?.[0] || null
+  const fillMissingHr = !!$('payrollFillMissingHr')?.checked
+  const overwriteSheet = !!$('payrollOverwriteSheet')?.checked
+  const tripRate = Math.max(0, Number($('payrollExportTripRate')?.value) || 250000)
+  let sheetName = ($('payrollExportSheetName')?.value || data.suggested_sheet_name).trim().replace(/[\\/*?:\[\]]/g, '.')
+  if (!sheetName) sheetName = data.suggested_sheet_name
+  const titleText = ($('payrollExportTitle')?.value || data.suggested_title).trim()
+
+  btn.disabled = true
+  btn.innerHTML = '<i class="fas fa-spinner fa-spin mr-1"></i>Đang tạo file…'
+  try {
+    await ensureExcelJsLoaded()
+    const wb = new ExcelJS.Workbook()
+    if (baseFile) {
+      const buf = await baseFile.arrayBuffer()
+      await wb.xlsx.load(buf)
+    }
+
+    // 1. Sheet "Thong tin nhan su"
+    const HR_HEADERS = [
+      'STT', 'Họ và tên', 'PHÒNG BAN', 'CÔNG TY QUẢN LÝ', 'Chức vụ', 'Giới tính',
+      'Ngày tháng năm sinh', 'Số CCCD', 'Số CMND', 'Ngày cấp', 'Nơi cấp',
+      'Mã số BHXH (nếu có)', 'Mã số thuế', 'BV đăng kí BHYT (vui lòng ghi rõ mã KCB_Tên bv đăng ký)',
+      'Địa chỉ thường trú', 'Nơi ở hiện tại', 'Ngày vào công ty', 'Loại hợp đồng',
+      'Email', 'SDT liên hệ', 'Thông tin tài khoản',
+    ]
+    const thinBorder = {
+      top: { style: 'thin', color: { argb: 'FFBFBFBF' } },
+      left: { style: 'thin', color: { argb: 'FFBFBFBF' } },
+      bottom: { style: 'thin', color: { argb: 'FFBFBFBF' } },
+      right: { style: 'thin', color: { argb: 'FFBFBFBF' } },
+    }
+    let hrSheet = wb.worksheets.find((ws) => _normExcelHeader(ws.name) === 'thong tin nhan su')
+    if (!hrSheet) {
+      hrSheet = wb.addWorksheet('Thong tin nhan su')
+      const hdrRow = hrSheet.getRow(2)
+      HR_HEADERS.forEach((h, idx) => {
+        const cell = hdrRow.getCell(idx + 1)
+        cell.value = h
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 }
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00A651' } }
+        cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true }
+        cell.border = thinBorder
+      })
+      hdrRow.height = 28
+      const hrWidths = [6, 24, 16, 18, 22, 10, 14, 16, 14, 13, 22, 16, 15, 24, 30, 30, 14, 14, 26, 14, 30]
+      hrWidths.forEach((w, idx) => { hrSheet.getColumn(idx + 1).width = w })
+    }
+
+    // Quét nhân sự đã có ở cột B từ dòng 3 trở đi
+    const hrRowByName = new Map()
+    let lastHrRow = 2
+    for (let r = 3; r <= Math.max(hrSheet.rowCount, 3); r++) {
+      const nameVal = _payrollCellText(hrSheet.getRow(r).getCell(2)).trim()
+      if (nameVal) {
+        hrRowByName.set(_payrollNormName(nameVal), r)
+        lastHrRow = r
+      }
+    }
+
+    // Mẫu ngày mốc ở cột Y (dùng cho công thức thâm niên cột X nếu có)
+    const refDateY = new Date(Date.UTC(data.year, data.month, 0))
+    const hrFieldCols = (u) => ([
+      [3, u.department],
+      [4, u.company],
+      [5, u.job_title],
+      [6, u.gender],
+      [7, _payrollToExcelDate(u.birthday), 'dd/mm/yyyy'],
+      [8, u.cccd],
+      [10, _payrollToExcelDate(u.cccd_issue_date), 'dd/mm/yyyy'],
+      [11, u.cccd_issue_place],
+      [12, u.social_insurance_number],
+      [13, u.tax_number],
+      [15, u.address],
+      [16, u.current_address],
+      [17, _payrollToExcelDate(u.join_date), 'dd/mm/yyyy'],
+      [19, u.email],
+      [20, u.phone],
+      [21, u.bank_info],
+    ])
+
+    let hrAdded = 0
+    let hrFilledCells = 0
+    const styleTemplateRow = lastHrRow >= 3 ? hrSheet.getRow(lastHrRow) : null
+
+    // (a) Bổ sung ô trống cho nhân sự đã có (nếu bật)
+    if (fillMissingHr) {
+      for (const u of data.staff) {
+        const existingRowNum = hrRowByName.get(_payrollNormName(u.full_name))
+        if (!existingRowNum) continue
+        const row = hrSheet.getRow(existingRowNum)
+        for (const [colIdx, val, fmt] of hrFieldCols(u)) {
+          if (val == null || val === '') continue
+          const cell = row.getCell(colIdx)
+          if (_payrollIsEmpty(cell)) {
+            cell.value = val
+            if (fmt) cell.numFmt = fmt
+            hrFilledCells++
+          }
+        }
+      }
+    }
+
+    // (b) Chỉ chèn bổ sung nhân sự CHƯA CÓ (đã sắp xếp theo ngày vào công ty)
+    for (const u of data.staff) {
+      const key = _payrollNormName(u.full_name)
+      if (!key || hrRowByName.has(key)) continue
+      lastHrRow++
+      const row = hrSheet.getRow(lastHrRow)
+      if (styleTemplateRow) {
+        for (let c = 1; c <= 25; c++) _payrollCloneStyle(styleTemplateRow.getCell(c), row.getCell(c))
+      } else {
+        for (let c = 1; c <= 21; c++) row.getCell(c).border = thinBorder
+      }
+      row.getCell(1).value = lastHrRow === 3 ? 1 : { formula: `A${lastHrRow - 1}+1` }
+      row.getCell(2).value = u.full_name
+      for (const [colIdx, val, fmt] of hrFieldCols(u)) {
+        if (val == null || val === '') continue
+        const cell = row.getCell(colIdx)
+        cell.value = val
+        if (fmt) cell.numFmt = fmt
+      }
+      row.getCell(24).value = { formula: `(Y${lastHrRow}-Q${lastHrRow}+1)/365*12` }
+      row.getCell(25).value = refDateY
+      row.getCell(25).numFmt = 'dd/mm/yyyy'
+      hrRowByName.set(key, lastHrRow)
+      hrAdded++
+    }
+    const maxHrRow = Math.max(lastHrRow, 40)
+
+    // 2. Sheet bảng lương tháng (ví dụ 11.2026)
+    const existingPaySheet = wb.getWorksheet(sheetName)
+    if (existingPaySheet) {
+      if (overwriteSheet) {
+        wb.removeWorksheet(existingPaySheet.id)
+      } else {
+        let idx = 2
+        while (wb.getWorksheet(`${sheetName} (${idx})`)) idx++
+        sheetName = `${sheetName} (${idx})`
+      }
+    }
+    const ws = wb.addWorksheet(sheetName)
+    ws.getCell('D2').value = titleText
+    ws.getCell('D2').font = { bold: true, size: 13 }
+    ws.getCell('G3').value = tripRate
+    ws.getCell('G3').numFmt = '#,##0'
+
+    const PAY_HEADERS = [
+      'STT', 'Họ và tên', 'Lương tháng', 'Ngày công thực tế', 'Lương theo số ngày công',
+      'Chi phí công tác, chức vụ', 'Chi phí công trường', 'Chi phí xa nhà',
+      'Lương giờ', 'Giờ tăng ca', 'Chi phí tăng ca', 'Số tháng',
+      'Lương tháng 13', 'Thưởng dự án', 'Giới thiệu nhân sự', 'Trừ ứng',
+      'Tổng cộng', 'Thông tin tài khoản', 'Ghi chú',
+    ]
+    const hdr = ws.getRow(4)
+    PAY_HEADERS.forEach((h, i) => {
+      const cell = hdr.getCell(i + 2) // bắt đầu từ cột B
+      cell.value = h
+      cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 }
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00A651' } }
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true }
+      cell.border = thinBorder
+    })
+    hdr.height = 30
+
+    const staff = data.staff || []
+    const firstRow = 5
+    const lastStaffRow = firstRow + staff.length - 1
+    const totalRow = lastStaffRow + 2
+    const stdRow = totalRow + 1
+
+    const moneyCols = new Set([4, 6, 7, 8, 9, 10, 12, 14, 15, 16, 17, 18])
+    staff.forEach((u, idx) => {
+      const r = firstRow + idx
+      const row = ws.getRow(r)
+      const hrRow = hrRowByName.get(_payrollNormName(u.full_name))
+      row.getCell(2).value = idx + 1 // B: STT
+      row.getCell(2).alignment = { horizontal: 'center' }
+      row.getCell(3).value = hrRow ? { formula: `'Thong tin nhan su'!B${hrRow}` } : u.full_name // C: Họ tên
+      row.getCell(4).value = u.salary_monthly || 0 // D: Lương tháng
+      row.getCell(5).value = { formula: u.unpaid_leave_days > 0 ? `$D$${stdRow}-${u.unpaid_leave_days}` : `$D$${stdRow}` } // E: Ngày công thực tế
+      row.getCell(5).alignment = { horizontal: 'center' }
+      row.getCell(6).value = { formula: `(D${r}/$D$${stdRow})*E${r}` } // F: Lương theo ngày công
+      if (u.business_trip_days > 0) {
+        row.getCell(7).value = { formula: `${u.business_trip_days}*$G$3` } // G: Công tác phí
+      }
+      row.getCell(10).value = { formula: `D${r}/$D$${stdRow}/8` } // J: Lương giờ
+      if (u.overtime_hours > 0) {
+        row.getCell(11).value = u.overtime_hours // K: Giờ tăng ca
+        row.getCell(11).alignment = { horizontal: 'center' }
+      }
+      row.getCell(12).value = { formula: `K${r}*1.5*J${r}` } // L: Chi phí tăng ca
+      row.getCell(13).value = { formula: `INDEX('Thong tin nhan su'!$X:$X,MATCH(C${r},'Thong tin nhan su'!$B:$B,0))` } // M: Số tháng
+      row.getCell(13).numFmt = '0.0'
+      row.getCell(18).value = { formula: `F${r}+G${r}+O${r}+L${r}+N${r}+P${r}+Q${r}+H${r}+I${r}` } // R: Tổng cộng
+      row.getCell(18).font = { bold: true }
+      row.getCell(19).value = { formula: `VLOOKUP(C${r},'Thong tin nhan su'!$B$3:$U$${maxHrRow},20,0)` } // S: TK ngân hàng
+      const notes = []
+      if (u.unpaid_leave_days > 0) notes.push(`Nghỉ KL: ${u.unpaid_leave_days}d`)
+      if (u.annual_leave_days > 0) notes.push(`Phép: ${u.annual_leave_days}d`)
+      if (u.sick_leave_days > 0) notes.push(`Ốm: ${u.sick_leave_days}d`)
+      if (u.business_trip_days > 0) notes.push(`Công tác: ${u.business_trip_days}d`)
+      row.getCell(20).value = notes.length
+        ? notes.join(', ')
+        : (hrRow ? { formula: `'Thong tin nhan su'!R${hrRow}` } : '')
+      for (let c = 2; c <= 20; c++) {
+        row.getCell(c).border = thinBorder
+        if (moneyCols.has(c)) row.getCell(c).numFmt = '#,##0'
+      }
+    })
+
+    // Dòng tổng cộng
+    if (staff.length > 0) {
+      const tRow = ws.getRow(totalRow)
+      tRow.getCell(3).value = 'TỔNG CỘNG'
+      tRow.getCell(3).font = { bold: true }
+      const sumColLetters = ['D', 'F', 'G', 'H', 'I', 'L', 'N', 'O', 'P', 'Q', 'R']
+      sumColLetters.forEach((col) => {
+        const cell = tRow.getCell(col)
+        cell.value = { formula: `SUM(${col}${firstRow}:${col}${lastStaffRow})` }
+        cell.font = { bold: true }
+        cell.numFmt = '#,##0'
+      })
+      for (let c = 2; c <= 20; c++) tRow.getCell(c).border = thinBorder
+    }
+
+    // Dòng công chuẩn ($D${stdRow})
+    ws.getCell(`B${stdRow}`).value = 'Ghi chú:'
+    ws.getCell(`C${stdRow}`).value = 'Ngày công làm việc'
+    ws.getCell(`D${stdRow}`).value = { formula: `${data.days_in_month}-${data.sundays}` }
+    ws.getCell(`D${stdRow}`).font = { bold: true }
+
+    // Khối chữ ký
+    ws.getCell(`E${stdRow + 2}`).value = 'PHÊ DUYỆT'
+    ws.getCell(`E${stdRow + 2}`).font = { bold: true }
+    ws.getCell(`O${stdRow + 2}`).value = 'NGƯỜI LẬP BẢNG'
+    ws.getCell(`O${stdRow + 2}`).font = { bold: true }
+
+    const payWidths = [3, 6, 24, 14, 12, 16, 15, 14, 14, 12, 11, 15, 10, 14, 14, 14, 12, 16, 28, 22]
+    payWidths.forEach((w, idx) => { ws.getColumn(idx + 1).width = w })
+
+    const outBuf = await wb.xlsx.writeBuffer()
+    const blob = new Blob([outBuf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = baseFile ? baseFile.name : `BangLuong_${sheetName}.xlsx`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+
+    toast(
+      `Đã xuất sheet "${sheetName}" (${staff.length} nhân sự; +${hrAdded} nhân sự mới vào Thong tin nhan su${hrFilledCells ? `, bổ sung ${hrFilledCells} ô trống` : ''})`,
+      'success'
+    )
+    closeModal('payrollExportModal')
+  } catch (e) {
+    console.error('Payroll export error:', e)
+    toast('Lỗi xuất bảng lương: ' + (e.message || e), 'error')
+  } finally {
+    btn.disabled = false
+    btn.innerHTML = '<i class="fas fa-download mr-1"></i>Xuất file Excel'
+  }
+}
+
+async function exportStaffInfoExcel() {
+  try {
+    await ensureExcelJsLoaded()
+    const now = new Date()
+    const data = await api(`/payroll/export-data?year=${now.getFullYear()}&month=${now.getMonth() + 1}`)
+    const wb = new ExcelJS.Workbook()
+    const hrSheet = wb.addWorksheet('Thong tin nhan su')
+    const thinBorder = {
+      top: { style: 'thin', color: { argb: 'FFBFBFBF' } },
+      left: { style: 'thin', color: { argb: 'FFBFBFBF' } },
+      bottom: { style: 'thin', color: { argb: 'FFBFBFBF' } },
+      right: { style: 'thin', color: { argb: 'FFBFBFBF' } },
+    }
+    const HR_HEADERS = [
+      'STT', 'Họ và tên', 'PHÒNG BAN', 'CÔNG TY QUẢN LÝ', 'Chức vụ', 'Giới tính',
+      'Ngày tháng năm sinh', 'Số CCCD', 'Số CMND', 'Ngày cấp', 'Nơi cấp',
+      'Mã số BHXH (nếu có)', 'Mã số thuế', 'BV đăng kí BHYT (vui lòng ghi rõ mã KCB_Tên bv đăng ký)',
+      'Địa chỉ thường trú', 'Nơi ở hiện tại', 'Ngày vào công ty', 'Loại hợp đồng',
+      'Email', 'SDT liên hệ', 'Thông tin tài khoản',
+    ]
+    const hdrRow = hrSheet.getRow(2)
+    HR_HEADERS.forEach((h, idx) => {
+      const cell = hdrRow.getCell(idx + 1)
+      cell.value = h
+      cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 }
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00A651' } }
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true }
+      cell.border = thinBorder
+    })
+    hdrRow.height = 28
+    const hrWidths = [6, 24, 16, 18, 22, 10, 14, 16, 14, 13, 22, 16, 15, 24, 30, 30, 14, 14, 26, 14, 30]
+    hrWidths.forEach((w, idx) => { hrSheet.getColumn(idx + 1).width = w })
+
+    const refDateY = new Date(Date.UTC(now.getFullYear(), now.getMonth() + 1, 0))
+    const staff = data.staff || []
+    staff.forEach((u, idx) => {
+      const r = 3 + idx
+      const row = hrSheet.getRow(r)
+      for (let c = 1; c <= 21; c++) row.getCell(c).border = thinBorder
+      row.getCell(1).value = r === 3 ? 1 : { formula: `A${r - 1}+1` }
+      row.getCell(1).alignment = { horizontal: 'center' }
+      row.getCell(2).value = u.full_name
+      const cols = [
+        [3, u.department],
+        [4, u.company],
+        [5, u.job_title],
+        [6, u.gender],
+        [7, _payrollToExcelDate(u.birthday), 'dd/mm/yyyy'],
+        [8, u.cccd],
+        [10, _payrollToExcelDate(u.cccd_issue_date), 'dd/mm/yyyy'],
+        [11, u.cccd_issue_place],
+        [12, u.social_insurance_number],
+        [13, u.tax_number],
+        [15, u.address],
+        [16, u.current_address],
+        [17, _payrollToExcelDate(u.join_date), 'dd/mm/yyyy'],
+        [19, u.email],
+        [20, u.phone],
+        [21, u.bank_info],
+      ]
+      for (const [colIdx, val, fmt] of cols) {
+        if (val == null || val === '') continue
+        const cell = row.getCell(colIdx)
+        cell.value = val
+        if (fmt) cell.numFmt = fmt
+      }
+      row.getCell(24).value = { formula: `(Y${r}-Q${r}+1)/365*12` }
+      row.getCell(24).numFmt = '0.0'
+      row.getCell(25).value = refDateY
+      row.getCell(25).numFmt = 'dd/mm/yyyy'
+    })
+
+    const outBuf = await wb.xlsx.writeBuffer()
+    const blob = new Blob([outBuf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `Thong_tin_nhan_su_${now.toISOString().slice(0, 10)}.xlsx`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    toast(`Đã xuất thông tin ${staff.length} nhân sự`, 'success')
+  } catch (e) {
+    toast('Lỗi xuất Excel nhân sự: ' + (e.response?.data?.error || e.message), 'error')
+  }
 }
 
 // ================================================================
