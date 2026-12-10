@@ -6730,7 +6730,10 @@
           </div>
           <!-- History table (hidden by default) -->
           <div id="laborHistoryPanel" style="display:none" class="mt-4 border-t pt-4">
-            <h4 class="font-semibold text-gray-700 mb-3 text-sm">Lịch sử Chi phí Lương đã nhập</h4>
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h4 class="font-semibold text-gray-700 text-sm">Lịch sử Chi phí Lương đã nhập (12 tháng)</h4>
+              <select id="laborHistoryYear" class="select-field text-xs" style="width:105px" onchange="renderLaborCostHistory()"></select>
+            </div>
             <div class="overflow-x-auto">
               <table class="w-full text-sm">
                 <thead><tr class="text-left text-gray-500 border-b text-xs uppercase">
@@ -9548,7 +9551,7 @@
 </div>
 
 <!-- Zoom prevention + chart resize handler -->
-<script src="/static/app.js?v=20261210b"></script>
+<script src="/static/app.js?v=20261210d"></script>
 <script src="/static/design-hstk.js?v=20261008h"></script>
 <script>
   // Lazy-load executive dashboard chỉ khi vào trang PMO

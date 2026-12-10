@@ -1158,7 +1158,7 @@ function navigate(page, opts = {}) {
   else if (page === 'depreciation') loadDepreciation()
   else if (page === 'users') {
     const section = _openSection
-    loadUsers().then(() => { if (section && section !== 'list') switchUserTab(section) })
+    loadUsers({ preservePage: true }).then(() => { if (section && section !== 'list') switchUserTab(section) })
   }
   else if (page === 'profile') loadProfile()
   else if (page === 'productivity') loadProductivity()
@@ -14143,10 +14143,10 @@ async function loadAssetDeprDetail() {
 // ================================================================
 // USERS
 // ================================================================
-async function loadUsers() {
+async function loadUsers(opts = {}) {
   try {
     allUsers = await api('/users?show_inactive=1')
-    renderUsersTable(allUsers)
+    filterUsers(!!opts.preservePage)
     _renderUserKpi(allUsers)
     // Hiện nút Quản lý Phòng ban + load departments cho modal nếu là system_admin
     if (currentUser?.role === 'system_admin') {
@@ -14240,9 +14240,10 @@ function userGoPage(page) {
   if (tbody) tbody.closest('.overflow-x-auto')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
-function renderUsersTable(users) {
-  _userAllData     = users
-  _userCurrentPage = 1
+function renderUsersTable(users, preservePage = false) {
+  _userAllData = users
+  const maxPage = Math.max(1, Math.ceil(users.length / USER_PAGE_SIZE))
+  _userCurrentPage = preservePage ? Math.min(Math.max(1, _userCurrentPage || 1), maxPage) : 1
   renderUserRows()
   renderUserPagination()
 }
@@ -14314,16 +14315,16 @@ function renderUsersMobileCards(users) {
   `).join(''))
 }
 
-function filterUsers() {
-  const search = $('userSearch').value.toLowerCase()
-  const role = $('userRoleFilter').value
+function filterUsers(preservePage = false) {
+  const search = ($('userSearch')?.value || '').toLowerCase()
+  const role = $('userRoleFilter')?.value || ''
   const dept = $('userDeptFilter')?.value || ''
   const filtered = allUsers.filter(u =>
     (!search || u.full_name.toLowerCase().includes(search) || u.username.toLowerCase().includes(search) || (u.email||'').toLowerCase().includes(search)) &&
     (!role || u.role === role) &&
     (!dept || u.department === dept)
   )
-  renderUsersTable(filtered)
+  renderUsersTable(filtered, preservePage)
 }
 
 // ================================================================
@@ -14920,7 +14921,7 @@ $('userForm').addEventListener('submit', async (e) => {
     else     await api('/users', { method: 'post', data })
     closeModal('userModal')
     toast(id ? 'Cập nhật tài khoản thành công' : 'Tạo tài khoản thành công')
-    loadUsers()
+    loadUsers({ preservePage: true })
   } catch (e) { toast('Lỗi: ' + (e.response?.data?.error || e.message), 'error') }
 })
 
@@ -14929,7 +14930,7 @@ async function toggleUserStatus(id, isActive) {
   try {
     await api(`/users/${id}`, { method: 'put', data: { is_active: isActive ? 0 : 1 } })
     toast(isActive ? 'Đã vô hiệu hóa' : 'Đã kích hoạt')
-    loadUsers()
+    loadUsers({ preservePage: true })
   } catch (e) { toast('Lỗi: ' + e.message, 'error') }
 }
 
@@ -14942,7 +14943,7 @@ function confirmDeleteUser(id, name) {
       try {
         const res = await api(`/users/${id}`, { method: 'delete' })
         toast(res?.message || 'Đã xóa tài khoản thành công')
-        loadUsers()
+        loadUsers({ preservePage: true })
       } catch (e) { toast('Lỗi xóa: ' + (e.response?.data?.error || e.message), 'error') }
     }
   )
@@ -18113,29 +18114,74 @@ async function saveLaborCost() {
   } catch(e) { toast('Lỗi lưu chi phí lương: ' + e.message, 'error') }
 }
 
+let _laborHistoryRows = []
+
 async function loadLaborCostHistory() {
   const panel = $('laborHistoryPanel')
   if (!panel) return
   panel.style.display = 'block'
   try {
-    const rows = await api('/monthly-labor-costs')
-    const tbody = $('laborHistoryTable')
-    if (!tbody) return
-    const mNames = ['','T1','T2','T3','T4','T5','T6','T7','T8','T9','T10','T11','T12']
-    tbody.innerHTML = rows.length ? rows.map(r => `
-      <tr class="table-row border-b">
-        <td class="py-2 pr-3 font-medium">${mNames[r.month] || r.month}/${r.year}</td>
-        <td class="py-2 pr-3 text-right text-green-700 font-semibold">${fmt(r.total_labor_cost)} ₫</td>
-        <td class="py-2 pr-3 text-gray-500 text-xs">${r.notes || '-'}</td>
-        <td class="py-2 text-right">
-          <button onclick="editLaborEntry(${r.month},${r.year},${r.total_labor_cost},'${(r.notes||'').replace(/'/g,'')}')"
-            class="text-blue-500 hover:underline text-xs mr-2"><i class="fas fa-edit"></i></button>
-          <button onclick="deleteLaborEntry(${r.id},'${mNames[r.month]}/${r.year}')"
-            class="text-red-500 hover:underline text-xs"><i class="fas fa-trash"></i></button>
-        </td>
-      </tr>
-    `).join('') : '<tr><td colspan="4" class="text-center py-4 text-gray-400">Chưa có dữ liệu nhập</td></tr>'
+    _laborHistoryRows = await api('/monthly-labor-costs')
+    const sel = $('laborHistoryYear')
+    if (sel) {
+      const years = new Set(_laborHistoryRows.map(r => Number(r.year)).filter(Boolean))
+      const defaultYear = Number($('laborYearFilter')?.value || $('laborInputYear')?.value || new Date().getFullYear())
+      years.add(defaultYear)
+      const sortedYears = [...years].sort((a, b) => b - a)
+      const prev = Number(sel.value)
+      sel.innerHTML = sortedYears.map(y => `<option value="${y}">Năm ${y}</option>`).join('')
+      sel.value = String(sortedYears.includes(prev) ? prev : defaultYear)
+    }
+    renderLaborCostHistory()
   } catch(e) { toast('Lỗi tải lịch sử: ' + e.message, 'error') }
+}
+
+function renderLaborCostHistory() {
+  const tbody = $('laborHistoryTable')
+  if (!tbody) return
+  const year = Number($('laborHistoryYear')?.value || $('laborYearFilter')?.value || new Date().getFullYear())
+  const byMonth = new Map()
+  for (const r of _laborHistoryRows) {
+    if (Number(r.year) === year) byMonth.set(Number(r.month), r)
+  }
+  let yearTotal = 0
+  const html = []
+  for (let m = 1; m <= 12; m++) {
+    const r = byMonth.get(m)
+    if (r) {
+      yearTotal += Number(r.total_labor_cost) || 0
+      html.push(`
+        <tr class="table-row border-b">
+          <td class="py-2 pr-3 font-medium">T${m}/${year}</td>
+          <td class="py-2 pr-3 text-right text-green-700 font-semibold">${fmt(r.total_labor_cost)} ₫</td>
+          <td class="py-2 pr-3 text-gray-500 text-xs">${escHtml(r.notes || '-')}</td>
+          <td class="py-2 text-right">
+            <button onclick="editLaborEntry(${m},${year},${r.total_labor_cost},'${(r.notes||'').replace(/'/g,'')}')"
+              class="text-blue-500 hover:underline text-xs mr-2"><i class="fas fa-edit"></i></button>
+            <button onclick="deleteLaborEntry(${r.id},'T${m}/${year}')"
+              class="text-red-500 hover:underline text-xs"><i class="fas fa-trash"></i></button>
+          </td>
+        </tr>`)
+    } else {
+      html.push(`
+        <tr class="table-row border-b opacity-60">
+          <td class="py-2 pr-3 font-medium">T${m}/${year}</td>
+          <td class="py-2 pr-3 text-right text-gray-400">—</td>
+          <td class="py-2 pr-3 text-gray-400 text-xs">Chưa nhập</td>
+          <td class="py-2 text-right">
+            <button onclick="editLaborEntry(${m},${year},0,'')"
+              class="text-primary hover:underline text-xs">+ Nhập</button>
+          </td>
+        </tr>`)
+    }
+  }
+  html.push(`
+    <tr class="font-bold border-t-2">
+      <td class="py-2 pr-3">Tổng năm ${year}</td>
+      <td class="py-2 pr-3 text-right text-green-700">${fmt(yearTotal)} ₫</td>
+      <td colspan="2" class="py-2 text-xs text-gray-500 font-normal">${byMonth.size}/12 tháng đã nhập</td>
+    </tr>`)
+  tbody.innerHTML = html.join('')
 }
 
 function editLaborEntry(month, year, cost, notes) {
