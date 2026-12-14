@@ -2360,12 +2360,10 @@ function ownDeptMatchesBoardGroup(department, boardGroup) {
   return false
 }
 
-/** Ưu tiên thành viên đúng bộ môn; không có thì toàn bộ nhân sự trong dự án. */
+/** Chỉ nhân sự trong dự án đúng bộ môn (KT / KC / MEPF). */
 function ownUsersForProjectBoard(projectId, boardGroup) {
   const members = _ownProjectMembers[Number(projectId)] || []
-  if (!members.length) return []
-  const matched = members.filter((u) => ownDeptMatchesBoardGroup(u.department, boardGroup))
-  return matched.length ? matched : members
+  return members.filter((u) => ownDeptMatchesBoardGroup(u.department, boardGroup))
 }
 
 function renderProjectOwnership() {
@@ -2448,8 +2446,9 @@ function renderProjectOwnership() {
         if (!canEditLeader) {
           return `<td data-label="${escHtml(g.label)}"><span>${escHtml(name)}</span></td>`
         }
+        // Chỉ list đúng bộ môn; vẫn giữ người đang được gán nếu phòng ban lệch/trống
         const candidates = ensureUser(ownUsersForProjectBoard(p.id, g.key), lid)
-        const emptyLabel = candidates.length ? '-- Chọn --' : '-- Chưa có thành viên --'
+        const emptyLabel = candidates.length ? '-- Chọn --' : '-- Chưa có nhân sự bộ môn --'
         return `<td data-label="${escHtml(g.label)}"><select data-pid="${p.id}" data-group="${g.key}" data-prev="${lid || ''}" onchange="saveProjectDisciplineLeader(this)" title="${escHtml(g.short)}">${optHtml(candidates, lid, emptyLabel)}</select></td>`
       }).join('')
       return `<tr>

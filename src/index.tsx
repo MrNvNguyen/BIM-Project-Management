@@ -2572,8 +2572,14 @@ app.put('/api/projects/:id/discipline-leaders', authMiddleware, async (c) => {
     const leaderId = body.leader_id === undefined ? undefined : normalizeOwnershipUserId(body.leader_id)
     if (leaderId === undefined) return c.json({ error: 'Thiếu leader_id' }, 400)
     if (leaderId != null) {
-      const u = await db.prepare('SELECT id FROM users WHERE id = ? AND is_active = 1').bind(leaderId).first()
+      const u = await db.prepare(
+        'SELECT id, department FROM users WHERE id = ? AND is_active = 1'
+      ).bind(leaderId).first() as { id: number; department?: string | null } | null
       if (!u) return c.json({ error: 'Người được chọn không tồn tại hoặc đã nghỉ' }, 400)
+      const userGroup = departmentToBoardGroup(u.department)
+      if (userGroup !== boardGroup) {
+        return c.json({ error: 'Nhân sự không thuộc bộ môn đang gán (KT / KC / MEPF)' }, 400)
+      }
       // Chỉ gán người đã thuộc dự án (member / admin / leader)
       const inProject = await db.prepare(`
         SELECT 1 AS ok FROM project_members WHERE project_id = ? AND user_id = ?
