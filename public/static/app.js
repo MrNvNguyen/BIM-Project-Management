@@ -2214,6 +2214,7 @@ async function fetchProjectsCached(force = false, fields) {
 // NGƯỜI ĐẢM NHIỆM DỰ ÁN — giao Project Admin / Project Leader
 // ================================================================
 let _ownProjects = []
+let _ownFilters = { client: '', projectId: '', adminId: '' }
 
 async function loadProjectOwnership() {
   const body = $('ownBody')
@@ -2229,6 +2230,7 @@ async function loadProjectOwnership() {
     _projectsCacheAt = Date.now()
     _projectsCacheKind = 'full'
     refreshProjectRoleCache()
+    setupProjectOwnershipFilters()
     renderProjectOwnership()
   } catch (e) {
     if (body) body.textContent = 'Không tải được danh sách dự án.'
@@ -2236,16 +2238,68 @@ async function loadProjectOwnership() {
   }
 }
 
+function setupProjectOwnershipFilters() {
+  const projects = _ownProjects || []
+  const uniqueClients = [...new Set(
+    projects.map((p) => String(p.client || '').trim()).filter(Boolean)
+  )].sort((a, b) => a.localeCompare(b, 'vi'))
+  const clientItems = uniqueClients.map((c) => ({ value: c, label: c }))
+  const projectItems = [...projects]
+    .sort((a, b) => String(a.code || '').localeCompare(String(b.code || ''), 'vi'))
+    .map((p) => ({ value: String(p.id), label: `${p.code || ''} – ${p.name || ''}`.trim() }))
+  const adminMap = new Map()
+  for (const p of projects) {
+    if (!p.admin_id) continue
+    const id = String(p.admin_id)
+    if (!adminMap.has(id)) {
+      adminMap.set(id, p.admin_name || ((allUsers || []).find((u) => Number(u.id) === Number(p.admin_id))?.full_name) || `User #${id}`)
+    }
+  }
+  const adminItems = [...adminMap.entries()]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'vi'))
+
+  // Giữ filter đang chọn nếu vẫn còn trong danh sách
+  if (_ownFilters.client && !uniqueClients.includes(_ownFilters.client)) _ownFilters.client = ''
+  if (_ownFilters.projectId && !projects.some((p) => String(p.id) === String(_ownFilters.projectId))) _ownFilters.projectId = ''
+  if (_ownFilters.adminId && !adminMap.has(String(_ownFilters.adminId))) _ownFilters.adminId = ''
+
+  createCombobox('ownClientCombobox', {
+    placeholder: '🏢 Tất cả CĐT',
+    items: clientItems,
+    value: _ownFilters.client,
+    fullWidth: true,
+    onchange: (val) => { _ownFilters.client = val || ''; renderProjectOwnership() },
+  })
+  createCombobox('ownProjectCombobox', {
+    placeholder: '📁 Tất cả dự án',
+    items: projectItems,
+    value: _ownFilters.projectId,
+    fullWidth: true,
+    onchange: (val) => { _ownFilters.projectId = val || ''; renderProjectOwnership() },
+  })
+  createCombobox('ownAdminCombobox', {
+    placeholder: '👤 Tất cả Project Admin',
+    items: adminItems,
+    value: _ownFilters.adminId,
+    fullWidth: true,
+    onchange: (val) => { _ownFilters.adminId = val || ''; renderProjectOwnership() },
+  })
+}
+
 function renderProjectOwnership() {
   const body = $('ownBody')
   if (!body) return
-  const q = String($('ownSearch')?.value || '').trim().toLowerCase()
   const status = String($('ownStatusFilter')?.value || '')
+  const client = _ownFilters.client
+  const projectId = _ownFilters.projectId
+  const adminId = _ownFilters.adminId
   const rows = (_ownProjects || []).filter((p) => {
     if (status && p.status !== status) return false
-    if (!q) return true
-    const hay = `${p.code || ''} ${p.name || ''} ${p.admin_name || ''} ${p.leader_name || ''}`.toLowerCase()
-    return hay.includes(q)
+    if (client && String(p.client || '').trim() !== client) return false
+    if (projectId && String(p.id) !== String(projectId)) return false
+    if (adminId && String(p.admin_id || '') !== String(adminId)) return false
+    return true
   })
   if (!rows.length) {
     body.innerHTML = '<div class="py-6 text-center text-gray-400">Không có dự án phù hợp.</div>'
@@ -2261,7 +2315,7 @@ function renderProjectOwnership() {
     const u = byId.get(id) || (allUsers || []).find((x) => Number(x.id) === id)
     return u ? [...list, u] : list
   }
-  let adminCandidates = activeUsers.filter((u) =>
+  const adminCandidates = activeUsers.filter((u) =>
     ['system_admin', 'project_admin', 'project_leader'].includes(u.role)
   )
   const statusLabel = { planning: 'Lập kế hoạch', active: 'Đang hoạt động', on_hold: 'Tạm dừng', completed: 'Hoàn thành', cancelled: 'Đã hủy' }
@@ -2272,6 +2326,13 @@ function renderProjectOwnership() {
     ).join('')
   }
   body.innerHTML = `<table class="own-table">
+    <colgroup>
+      <col class="own-col-stt">
+      <col class="own-col-project">
+      <col class="own-col-status">
+      <col class="own-col-admin">
+      <col class="own-col-leader">
+    </colgroup>
     <thead><tr>
       <th>STT</th><th>Dự án</th><th>Trạng thái</th>
       <th>Project Admin</th><th>Project Leader</th>
@@ -2289,7 +2350,7 @@ function renderProjectOwnership() {
         : `<span>${escHtml(p.leader_name || '—')}</span>`
       return `<tr>
         <td data-label="STT">${i + 1}</td>
-        <td data-label="Dự án"><button type="button" class="text-primary font-medium hover:underline" onclick="openProjectDetail(${Number(p.id)})">${escHtml(p.name)}</button><div class="own-muted">${escHtml(p.code || '')}</div></td>
+        <td class="own-project" data-label="Dự án"><button type="button" class="own-proj-link" title="Mở dự án" onclick="openProjectDetail(${Number(p.id)})">${escHtml(p.name)}</button><div class="own-muted">${escHtml(p.code || '')}</div></td>
         <td data-label="Trạng thái">${escHtml(statusLabel[p.status] || p.status || '—')}</td>
         <td data-label="Project Admin">${adminCell}</td>
         <td data-label="Project Leader">${leaderCell}</td>
