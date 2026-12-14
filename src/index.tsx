@@ -1,4 +1,4 @@
-﻿// ===================================================
+// ===================================================
 // BIM Project Management System - Main API
 // ===================================================
 import { Hono } from 'hono'
@@ -60,6 +60,7 @@ import {
   applyProjectDisciplineLeader,
   applyProjectOwnership,
   DISCIPLINE_LEADER_GROUPS,
+  ensureProjectDisciplineLeadersTable,
   normalizeOwnershipUserId,
   syncProjectOwnershipMembers,
 } from './project-ownership'
@@ -2059,37 +2060,96 @@ app.get('/api/projects', authMiddleware, async (c) => {
   }
 })
 
-/** Danh sách trưởng bộ môn (KT / KC / MEPF) — phải trước /projects/:id */
+/** Danh sách trưởng bộ môn (KT / KC / MEPF) + thành viên dự án — phải trước /projects/:id */
 app.get('/api/projects/discipline-leaders', authMiddleware, async (c) => {
   try {
     const db = c.env.DB
     const user = c.get('user') as any
-    let sql = `
+    // Local preview: tự tạo bảng nếu migration chưa chạy trên binding D1 đang dùng
+    if (String((c.env as any).ALLOW_PREVIEW || '') === '1') {
+      try { await ensureProjectDisciplineLeadersTable(db) } catch (e) {
+        console.warn('ensure project_discipline_leaders:', e)
+      }
+    }
+
+    const accessParams: number[] = []
+    let projectScope = ''
+    if (user.role !== 'system_admin') {
+      projectScope = ` AND (
+        p.id IN (SELECT project_id FROM project_members WHERE user_id = ?)
+        OR p.admin_id = ? OR p.leader_id = ?
+      )`
+      accessParams.push(user.id, user.id, user.id)
+    }
+
+    let leadSql = `
       SELECT pdl.project_id, pdl.board_group, pdl.leader_id, u.full_name AS leader_name
       FROM project_discipline_leaders pdl
       JOIN projects p ON p.id = pdl.project_id
       LEFT JOIN users u ON u.id = pdl.leader_id
+      WHERE 1=1 ${projectScope}
     `
-    const params: number[] = []
-    if (user.role !== 'system_admin') {
-      sql += ` WHERE p.id IN (SELECT project_id FROM project_members WHERE user_id = ?)
-        OR p.admin_id = ? OR p.leader_id = ?`
-      params.push(user.id, user.id, user.id)
-    }
-    const rows = params.length
-      ? await db.prepare(sql).bind(...params).all()
-      : await db.prepare(sql).all()
+    const leadRows = accessParams.length
+      ? await db.prepare(leadSql).bind(...accessParams).all()
+      : await db.prepare(leadSql).all()
+
+    // Thành viên từng dự án (+ admin/leader) để dropdown chỉ lấy người trong dự án
+    const memberSql = `
+      SELECT DISTINCT m.project_id, m.user_id, m.full_name, m.department, m.role
+      FROM (
+        SELECT pm.project_id, pm.user_id, u.full_name, u.department, pm.role AS role
+        FROM project_members pm
+        JOIN users u ON u.id = pm.user_id
+        JOIN projects p ON p.id = pm.project_id
+        WHERE IFNULL(u.is_active, 1) = 1 ${projectScope}
+        UNION
+        SELECT p.id AS project_id, p.admin_id AS user_id, u.full_name, u.department, 'project_admin' AS role
+        FROM projects p
+        JOIN users u ON u.id = p.admin_id
+        WHERE p.admin_id IS NOT NULL AND IFNULL(u.is_active, 1) = 1 ${projectScope}
+        UNION
+        SELECT p.id AS project_id, p.leader_id AS user_id, u.full_name, u.department, 'project_leader' AS role
+        FROM projects p
+        JOIN users u ON u.id = p.leader_id
+        WHERE p.leader_id IS NOT NULL AND IFNULL(u.is_active, 1) = 1 ${projectScope}
+      ) m
+      ORDER BY m.project_id, m.full_name
+    `
+    // projectScope lặp 3 lần trong UNION → nhân 3 params
+    const memberParams = accessParams.length
+      ? [...accessParams, ...accessParams, ...accessParams]
+      : []
+    const memberRows = memberParams.length
+      ? await db.prepare(memberSql).bind(...memberParams).all()
+      : await db.prepare(memberSql).all()
+
     return c.json({
       groups: DISCIPLINE_LEADER_GROUPS,
-      leaders: (rows.results || []).map((r: any) => ({
+      leaders: (leadRows.results || []).map((r: any) => ({
         project_id: Number(r.project_id),
         board_group: r.board_group,
         leader_id: Number(r.leader_id),
         leader_name: r.leader_name || null,
       })),
+      members: (memberRows.results || []).map((r: any) => ({
+        project_id: Number(r.project_id),
+        user_id: Number(r.user_id),
+        full_name: String(r.full_name || ''),
+        department: r.department ?? null,
+        role: r.role ?? null,
+      })),
     })
   } catch (e: any) {
     console.error('discipline-leaders list error:', e)
+    const msg = String(e?.message || e)
+    if (msg.includes('no such table') && msg.includes('project_discipline_leaders')) {
+      return c.json({
+        error: 'Thiếu bảng project_discipline_leaders — chạy migration 0080 (local/remote)',
+        groups: DISCIPLINE_LEADER_GROUPS,
+        leaders: [],
+        members: [],
+      }, 503)
+    }
     return c.json({ error: 'Không tải được trưởng bộ môn' }, 500)
   }
 })
@@ -2478,6 +2538,12 @@ app.put('/api/projects/:id/discipline-leaders', authMiddleware, async (c) => {
       return c.json({ error: 'Bộ môn không hợp lệ (architecture | structure | mepf)' }, 400)
     }
 
+    if (String((c.env as any).ALLOW_PREVIEW || '') === '1') {
+      try { await ensureProjectDisciplineLeadersTable(db) } catch (e) {
+        console.warn('ensure project_discipline_leaders:', e)
+      }
+    }
+
     const proj = await db.prepare('SELECT id, admin_id FROM projects WHERE id = ?').bind(id).first() as any
     if (!proj) return c.json({ error: 'Dự án không tồn tại' }, 404)
     const isSys = user.role === 'system_admin'
@@ -2491,6 +2557,16 @@ app.put('/api/projects/:id/discipline-leaders', authMiddleware, async (c) => {
     if (leaderId != null) {
       const u = await db.prepare('SELECT id FROM users WHERE id = ? AND is_active = 1').bind(leaderId).first()
       if (!u) return c.json({ error: 'Người được chọn không tồn tại hoặc đã nghỉ' }, 400)
+      // Chỉ gán người đã thuộc dự án (member / admin / leader)
+      const inProject = await db.prepare(`
+        SELECT 1 AS ok FROM project_members WHERE project_id = ? AND user_id = ?
+        UNION
+        SELECT 1 AS ok FROM projects WHERE id = ? AND (admin_id = ? OR leader_id = ?)
+        LIMIT 1
+      `).bind(id, leaderId, id, leaderId, leaderId).first()
+      if (!inProject) {
+        return c.json({ error: 'Chỉ được chọn nhân sự đang thuộc dự án' }, 400)
+      }
     }
 
     const next = await applyProjectDisciplineLeader(db, id, boardGroup, leaderId)

@@ -2217,6 +2217,8 @@ let _ownProjects = []
 let _ownFilters = { client: '', projectId: '', adminId: '', mine: false }
 /** project_id → { architecture, structure, mepf } leader_id */
 let _ownDiscLeaders = {}
+/** project_id → [{ id, full_name, department }] nhân sự trong dự án */
+let _ownProjectMembers = {}
 const OWN_DISC_GROUPS = [
   { key: 'architecture', label: 'Leader KT', short: 'Kiến trúc' },
   { key: 'structure', label: 'Leader KC', short: 'Kết cấu' },
@@ -2242,6 +2244,26 @@ function ownDiscLeadMapFromList(leaders) {
   return map
 }
 
+function ownMembersMapFromList(members) {
+  const map = {}
+  for (const row of members || []) {
+    const pid = Number(row.project_id)
+    const uid = Number(row.user_id)
+    if (!pid || !uid) continue
+    if (!map[pid]) map[pid] = []
+    if (map[pid].some((u) => Number(u.id) === uid)) continue
+    map[pid].push({
+      id: uid,
+      full_name: String(row.full_name || ''),
+      department: row.department ?? null,
+    })
+  }
+  for (const pid of Object.keys(map)) {
+    map[pid].sort((a, b) => a.full_name.localeCompare(b.full_name, 'vi', { sensitivity: 'base' }))
+  }
+  return map
+}
+
 async function loadProjectOwnership() {
   const body = $('ownBody')
   if (body) body.textContent = 'Đang tải…'
@@ -2249,12 +2271,17 @@ async function loadProjectOwnership() {
     const [projects, users, disc] = await Promise.all([
       api('/projects'),
       api('/users'),
-      api('/projects/discipline-leaders').catch(() => ({ leaders: [] })),
+      api('/projects/discipline-leaders').catch((e) => {
+        const msg = e.response?.data?.error || e.message
+        if (msg) toast(msg, 'error')
+        return { leaders: [], members: [] }
+      }),
     ])
     _ownProjects = projects || []
     allUsers = users || allUsers
     allProjects = _ownProjects
     _ownDiscLeaders = ownDiscLeadMapFromList(disc?.leaders)
+    _ownProjectMembers = ownMembersMapFromList(disc?.members)
     _projectsCacheAt = Date.now()
     _projectsCacheKind = 'full'
     refreshProjectRoleCache()
@@ -2317,24 +2344,28 @@ function setupProjectOwnershipFilters() {
   if (mineEl) mineEl.checked = !!_ownFilters.mine
 }
 
-function ownUsersForBoardGroup(activeUsers, boardGroup) {
-  const matched = activeUsers.filter((u) => {
-    // departmentToBoardGroup không có trên FE — map gần giống discipline-board
-    const d = String(u.department || '')
-      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-      .replace(/đ/gi, 'd').toLowerCase().trim()
-    if (!d) return false
-    if (boardGroup === 'architecture') return d.includes('kien truc') || d === 'aa' || d === 'architecture'
-    if (boardGroup === 'structure') return d.includes('ket cau') || d === 'es' || d === 'structure'
-    if (boardGroup === 'mepf') {
-      return d.includes('mep') || d.includes('co dien') || d.includes('dien') || d.includes('nuoc')
-        || d.includes('dieu hoa') || d.includes('thong gio') || d.includes('hvac')
-        || d.includes('chua chay') || d.includes('pccc')
-        || d === 'em' || d === 'ee' || d === 'ep' || d === 'ef'
-    }
-    return false
-  })
-  return matched.length ? matched : activeUsers
+function ownDeptMatchesBoardGroup(department, boardGroup) {
+  const d = String(department || '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd').toLowerCase().trim()
+  if (!d) return false
+  if (boardGroup === 'architecture') return d.includes('kien truc') || d === 'aa' || d === 'architecture'
+  if (boardGroup === 'structure') return d.includes('ket cau') || d === 'es' || d === 'structure'
+  if (boardGroup === 'mepf') {
+    return d.includes('mep') || d.includes('co dien') || d.includes('dien') || d.includes('nuoc')
+      || d.includes('dieu hoa') || d.includes('thong gio') || d.includes('hvac')
+      || d.includes('chua chay') || d.includes('pccc')
+      || d === 'em' || d === 'ee' || d === 'ep' || d === 'ef'
+  }
+  return false
+}
+
+/** Ưu tiên thành viên đúng bộ môn; không có thì toàn bộ nhân sự trong dự án. */
+function ownUsersForProjectBoard(projectId, boardGroup) {
+  const members = _ownProjectMembers[Number(projectId)] || []
+  if (!members.length) return []
+  const matched = members.filter((u) => ownDeptMatchesBoardGroup(u.department, boardGroup))
+  return matched.length ? matched : members
 }
 
 function renderProjectOwnership() {
@@ -2365,12 +2396,12 @@ function renderProjectOwnership() {
   const isSys = currentUser?.role === 'system_admin'
   const activeUsers = (allUsers || []).filter((u) => u.is_active !== 0 && u.is_active !== false)
   const byId = new Map(activeUsers.map((u) => [Number(u.id), u]))
-  // Giữ người đang được gán dù global role không còn trong nhóm adminCandidates
+  // Giữ người đang được gán dù không còn trong list (vd. đã rời dự án)
   const ensureUser = (list, uid) => {
     const id = Number(uid)
     if (!id || list.some((u) => Number(u.id) === id)) return list
     const u = byId.get(id) || (allUsers || []).find((x) => Number(x.id) === id)
-    return u ? [...list, u] : list
+    return u ? [...list, { id: Number(u.id), full_name: u.full_name, department: u.department }] : list
   }
   const adminCandidates = activeUsers.filter((u) =>
     ['system_admin', 'project_admin', 'project_leader'].includes(u.role)
@@ -2407,12 +2438,19 @@ function renderProjectOwnership() {
       const discMap = _ownDiscLeaders[Number(p.id)] || {}
       const discCells = OWN_DISC_GROUPS.map((g) => {
         const lid = discMap[g.key] || null
-        const name = lid ? (byId.get(Number(lid))?.full_name || (allUsers || []).find((u) => Number(u.id) === Number(lid))?.full_name || '—') : '—'
+        const members = _ownProjectMembers[Number(p.id)] || []
+        const name = lid
+          ? (members.find((u) => Number(u.id) === Number(lid))?.full_name
+            || byId.get(Number(lid))?.full_name
+            || (allUsers || []).find((u) => Number(u.id) === Number(lid))?.full_name
+            || '—')
+          : '—'
         if (!canEditLeader) {
           return `<td data-label="${escHtml(g.label)}"><span>${escHtml(name)}</span></td>`
         }
-        const candidates = ensureUser(ownUsersForBoardGroup(activeUsers, g.key), lid)
-        return `<td data-label="${escHtml(g.label)}"><select data-pid="${p.id}" data-group="${g.key}" data-prev="${lid || ''}" onchange="saveProjectDisciplineLeader(this)" title="${escHtml(g.short)}">${optHtml(candidates, lid, '-- Chọn --')}</select></td>`
+        const candidates = ensureUser(ownUsersForProjectBoard(p.id, g.key), lid)
+        const emptyLabel = candidates.length ? '-- Chọn --' : '-- Chưa có thành viên --'
+        return `<td data-label="${escHtml(g.label)}"><select data-pid="${p.id}" data-group="${g.key}" data-prev="${lid || ''}" onchange="saveProjectDisciplineLeader(this)" title="${escHtml(g.short)}">${optHtml(candidates, lid, emptyLabel)}</select></td>`
       }).join('')
       return `<tr>
         <td data-label="STT">${i + 1}</td>
