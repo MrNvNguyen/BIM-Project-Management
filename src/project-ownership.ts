@@ -3,7 +3,12 @@
  * (project_admin / project_leader), và trưởng bộ môn (KT / KC / MEPF).
  */
 
-import { BOARD_GROUPS, isBoardGroupKey, type BoardGroupKey } from './discipline-board'
+import {
+  BOARD_GROUPS,
+  departmentToBoardGroup,
+  isBoardGroupKey,
+  type BoardGroupKey,
+} from './discipline-board'
 
 export type ProjectOwnershipIds = {
   admin_id: number | null
@@ -15,9 +20,83 @@ export type DisciplineLeaderRow = {
   board_group: BoardGroupKey
   leader_id: number
   leader_name?: string | null
+  /** explicit = bảng project_discipline_leaders; inferred = suy từ Trưởng DA theo phòng ban */
+  source?: 'explicit' | 'inferred'
+}
+
+export type DisciplineLeaderMemberHint = {
+  project_id: number
+  user_id: number
+  full_name?: string | null
+  department?: string | null
+  role?: string | null
 }
 
 export const DISCIPLINE_LEADER_GROUPS = BOARD_GROUPS
+
+function isProjectLeaderRole(role: unknown): boolean {
+  const r = String(role || '').trim().toLowerCase()
+  return r === 'project_leader' || r === 'leader'
+}
+
+/**
+ * Ghép leader đã lưu + suy luận từ thành viên role Trưởng DA / projects.leader_id
+ * theo users.department → KT / KC / MEPF. Explicit thắng inferred.
+ */
+export function mergeInferredDisciplineLeaders(
+  explicit: DisciplineLeaderRow[],
+  members: DisciplineLeaderMemberHint[]
+): DisciplineLeaderRow[] {
+  const byKey = new Map<string, DisciplineLeaderRow>()
+  for (const row of explicit || []) {
+    if (!isBoardGroupKey(row.board_group)) continue
+    const leaderId = normalizeOwnershipUserId(row.leader_id)
+    if (!leaderId) continue
+    const pid = Number(row.project_id)
+    if (!pid) continue
+    byKey.set(`${pid}:${row.board_group}`, {
+      project_id: pid,
+      board_group: row.board_group,
+      leader_id: leaderId,
+      leader_name: row.leader_name ?? null,
+      source: 'explicit',
+    })
+  }
+
+  const candidates = (members || [])
+    .filter((m) => isProjectLeaderRole(m.role))
+    .map((m) => ({
+      project_id: Number(m.project_id),
+      user_id: normalizeOwnershipUserId(m.user_id),
+      full_name: m.full_name ?? null,
+      department: m.department ?? null,
+    }))
+    .filter((m) => m.project_id && m.user_id)
+    .sort((a, b) =>
+      String(a.full_name || '').localeCompare(String(b.full_name || ''), 'vi', { sensitivity: 'base' })
+    )
+
+  for (const m of candidates) {
+    const group = departmentToBoardGroup(m.department)
+    if (!group) continue
+    const key = `${m.project_id}:${group}`
+    if (byKey.has(key)) continue
+    byKey.set(key, {
+      project_id: m.project_id,
+      board_group: group,
+      leader_id: m.user_id!,
+      leader_name: m.full_name,
+      source: 'inferred',
+    })
+  }
+
+  return [...byKey.values()].sort(
+    (a, b) =>
+      a.project_id - b.project_id
+      || BOARD_GROUPS.findIndex((g) => g.key === a.board_group)
+        - BOARD_GROUPS.findIndex((g) => g.key === b.board_group)
+  )
+}
 
 /** DDL đồng bộ migrations/0080 — chỉ dùng khi ALLOW_PREVIEW (local). */
 export const PROJECT_DISCIPLINE_LEADERS_DDL = `

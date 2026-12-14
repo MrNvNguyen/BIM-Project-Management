@@ -61,6 +61,7 @@ import {
   applyProjectOwnership,
   DISCIPLINE_LEADER_GROUPS,
   ensureProjectDisciplineLeadersTable,
+  mergeInferredDisciplineLeaders,
   normalizeOwnershipUserId,
   syncProjectOwnershipMembers,
 } from './project-ownership'
@@ -2123,21 +2124,37 @@ app.get('/api/projects/discipline-leaders', authMiddleware, async (c) => {
       ? await db.prepare(memberSql).bind(...memberParams).all()
       : await db.prepare(memberSql).all()
 
+    const members = (memberRows.results || []).map((r: any) => ({
+      project_id: Number(r.project_id),
+      user_id: Number(r.user_id),
+      full_name: String(r.full_name || ''),
+      department: r.department ?? null,
+      role: r.role ?? null,
+    }))
+    const explicitLeaders = (leadRows.results || []).map((r: any) => ({
+      project_id: Number(r.project_id),
+      board_group: r.board_group,
+      leader_id: Number(r.leader_id),
+      leader_name: r.leader_name || null,
+    }))
+    // Nhận diện Trưởng DA đã có (project_members / projects.leader_id) theo phòng ban → KT/KC/MEPF
+    const leaders = mergeInferredDisciplineLeaders(explicitLeaders, members)
+
+    // Ghi nhận lần đầu (không đè bản đã lưu) để lần sau vẫn thấy
+    for (const row of leaders) {
+      if (row.source !== 'inferred') continue
+      try {
+        await db.prepare(`
+          INSERT OR IGNORE INTO project_discipline_leaders (project_id, board_group, leader_id, updated_at)
+          VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+        `).bind(row.project_id, row.board_group, row.leader_id).run()
+      } catch { /* bảng chưa có / race — bỏ qua */ }
+    }
+
     return c.json({
       groups: DISCIPLINE_LEADER_GROUPS,
-      leaders: (leadRows.results || []).map((r: any) => ({
-        project_id: Number(r.project_id),
-        board_group: r.board_group,
-        leader_id: Number(r.leader_id),
-        leader_name: r.leader_name || null,
-      })),
-      members: (memberRows.results || []).map((r: any) => ({
-        project_id: Number(r.project_id),
-        user_id: Number(r.user_id),
-        full_name: String(r.full_name || ''),
-        department: r.department ?? null,
-        role: r.role ?? null,
-      })),
+      leaders,
+      members,
     })
   } catch (e: any) {
     console.error('discipline-leaders list error:', e)
