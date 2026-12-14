@@ -982,7 +982,7 @@ function logout() {
 // ================================================================
 // Valid pages that can be deep-linked via URL hash
 const _navigablePages = [
-  'dashboard', 'project-dashboard', 'weekly-board', 'discipline-board', 'projects', 'tasks', 'timesheet', 'gantt', 'costs',
+  'dashboard', 'project-dashboard', 'weekly-board', 'discipline-board', 'projects', 'project-ownership', 'tasks', 'timesheet', 'gantt', 'costs',
   'assets', 'depreciation', 'users', 'profile', 'email-admin',
   'productivity', 'finance-project', 'labor-cost', 'cost-types',
   'system-config', 'analytics', 'legal', 'leave', 'executive-dashboard'
@@ -992,7 +992,7 @@ const _adminOnlyPages = [
   'costs', 'finance-project', 'labor-cost', 'cost-types',
   'analytics', 'system-config', 'assets', 'depreciation', 'users', 'email-admin'
 ]
-const _pmoOnlyPages = ['executive-dashboard']
+const _pmoOnlyPages = ['executive-dashboard', 'project-ownership']
 
 const _routeSections = {
   'project-dashboard': ['project', 'member', 'status'],
@@ -1109,7 +1109,7 @@ function navigate(page, opts = {}) {
   if (navEl) navEl.classList.add('active')
 
   const breadcrumbs = {
-    dashboard: 'Dashboard', 'project-dashboard': 'Dashboard dự án', 'weekly-board': 'Kế hoạch tuần', 'discipline-board': 'Tình trạng dự án', projects: 'Dự án', 'project-detail': 'Chi tiết dự án',
+    dashboard: 'Dashboard', 'project-dashboard': 'Dashboard dự án', 'weekly-board': 'Kế hoạch tuần', 'discipline-board': 'Tình trạng dự án', projects: 'Dự án', 'project-ownership': 'Người đảm nhiệm', 'project-detail': 'Chi tiết dự án',
     tasks: 'Công việc', timesheet: 'Timesheet', gantt: 'Tiến độ Gantt',
     costs: 'Chi phí & Doanh thu', assets: 'Tài sản', depreciation: 'Khấu hao tài sản',
     users: 'Nhân sự', profile: 'Hồ sơ', 'email-admin': 'Email Thông báo',
@@ -1145,6 +1145,7 @@ function navigate(page, opts = {}) {
     else if (typeof loadProjectDashboardPage === 'function') loadProjectDashboardPage()
   }
   else if (page === 'projects') loadProjects()
+  else if (page === 'project-ownership') loadProjectOwnership()
   else if (page === 'tasks') loadTasks()
   else if (page === 'timesheet') loadTimesheets()
   else if (page === 'gantt') loadGantt()
@@ -2207,6 +2208,131 @@ async function fetchProjectsCached(force = false, fields) {
   _projectsCacheKind = kind
   refreshProjectRoleCache()
   return allProjects
+}
+
+// ================================================================
+// NGƯỜI ĐẢM NHIỆM DỰ ÁN — giao Project Admin / Project Leader
+// ================================================================
+let _ownProjects = []
+
+async function loadProjectOwnership() {
+  const body = $('ownBody')
+  if (body) body.textContent = 'Đang tải…'
+  try {
+    const [projects, users] = await Promise.all([
+      api('/projects'),
+      api('/users'),
+    ])
+    _ownProjects = projects || []
+    allUsers = users || allUsers
+    allProjects = _ownProjects
+    _projectsCacheAt = Date.now()
+    _projectsCacheKind = 'full'
+    refreshProjectRoleCache()
+    renderProjectOwnership()
+  } catch (e) {
+    if (body) body.textContent = 'Không tải được danh sách dự án.'
+    toast('Lỗi tải người đảm nhiệm: ' + (e.response?.data?.error || e.message), 'error')
+  }
+}
+
+function renderProjectOwnership() {
+  const body = $('ownBody')
+  if (!body) return
+  const q = String($('ownSearch')?.value || '').trim().toLowerCase()
+  const status = String($('ownStatusFilter')?.value || '')
+  const rows = (_ownProjects || []).filter((p) => {
+    if (status && p.status !== status) return false
+    if (!q) return true
+    const hay = `${p.code || ''} ${p.name || ''} ${p.admin_name || ''} ${p.leader_name || ''}`.toLowerCase()
+    return hay.includes(q)
+  })
+  if (!rows.length) {
+    body.innerHTML = '<div class="py-6 text-center text-gray-400">Không có dự án phù hợp.</div>'
+    return
+  }
+  const isSys = currentUser?.role === 'system_admin'
+  const activeUsers = (allUsers || []).filter((u) => u.is_active !== 0 && u.is_active !== false)
+  const byId = new Map(activeUsers.map((u) => [Number(u.id), u]))
+  // Giữ người đang được gán dù global role không còn trong nhóm adminCandidates
+  const ensureUser = (list, uid) => {
+    const id = Number(uid)
+    if (!id || list.some((u) => Number(u.id) === id)) return list
+    const u = byId.get(id) || (allUsers || []).find((x) => Number(x.id) === id)
+    return u ? [...list, u] : list
+  }
+  let adminCandidates = activeUsers.filter((u) =>
+    ['system_admin', 'project_admin', 'project_leader'].includes(u.role)
+  )
+  const statusLabel = { planning: 'Lập kế hoạch', active: 'Đang hoạt động', on_hold: 'Tạm dừng', completed: 'Hoàn thành', cancelled: 'Đã hủy' }
+  const optHtml = (list, selectedId, emptyLabel) => {
+    const opts = emptyLabel ? `<option value="">${emptyLabel}</option>` : ''
+    return opts + list.map((u) =>
+      `<option value="${u.id}" ${Number(u.id) === Number(selectedId) ? 'selected' : ''}>${escHtml(u.full_name)}</option>`
+    ).join('')
+  }
+  body.innerHTML = `<table class="own-table">
+    <thead><tr>
+      <th>STT</th><th>Dự án</th><th>Trạng thái</th>
+      <th>Project Admin</th><th>Project Leader</th>
+    </tr></thead>
+    <tbody>${rows.map((p, i) => {
+      const canEditAdmin = isSys
+      const canEditLeader = isSys || Number(p.admin_id) === Number(currentUser?.id)
+      const adminsForRow = ensureUser(adminCandidates, p.admin_id)
+      const leadersForRow = ensureUser(activeUsers, p.leader_id)
+      const adminCell = canEditAdmin
+        ? `<select data-pid="${p.id}" data-field="admin_id" data-prev="${p.admin_id || ''}" onchange="saveProjectOwnership(this)">${optHtml(adminsForRow, p.admin_id, '')}</select>`
+        : `<span>${escHtml(p.admin_name || '—')}</span>`
+      const leaderCell = canEditLeader
+        ? `<select data-pid="${p.id}" data-field="leader_id" data-prev="${p.leader_id || ''}" onchange="saveProjectOwnership(this)">${optHtml(leadersForRow, p.leader_id, '-- Chọn leader --')}</select>`
+        : `<span>${escHtml(p.leader_name || '—')}</span>`
+      return `<tr>
+        <td data-label="STT">${i + 1}</td>
+        <td data-label="Dự án"><button type="button" class="text-primary font-medium hover:underline" onclick="openProjectDetail(${Number(p.id)})">${escHtml(p.name)}</button><div class="own-muted">${escHtml(p.code || '')}</div></td>
+        <td data-label="Trạng thái">${escHtml(statusLabel[p.status] || p.status || '—')}</td>
+        <td data-label="Project Admin">${adminCell}</td>
+        <td data-label="Project Leader">${leaderCell}</td>
+      </tr>`
+    }).join('')}</tbody>
+  </table>`
+}
+
+async function saveProjectOwnership(select) {
+  const projectId = Number(select.dataset.pid)
+  const field = select.dataset.field
+  const prev = select.dataset.prev
+  const raw = select.value
+  const value = raw === '' ? null : Number(raw)
+  select.disabled = true
+  try {
+    const res = await api(`/projects/${projectId}/ownership`, {
+      method: 'put',
+      data: { [field]: value },
+    })
+    const row = (_ownProjects || []).find((p) => Number(p.id) === projectId)
+    if (row) {
+      row.admin_id = res.admin_id
+      row.leader_id = res.leader_id
+      row.admin_name = res.admin_name
+      row.leader_name = res.leader_name
+    }
+    const cached = (allProjects || []).find((p) => Number(p.id) === projectId)
+    if (cached) {
+      cached.admin_id = res.admin_id
+      cached.leader_id = res.leader_id
+      cached.admin_name = res.admin_name
+      cached.leader_name = res.leader_name
+    }
+    select.dataset.prev = value == null ? '' : String(value)
+    refreshProjectRoleCache()
+    toast('Đã cập nhật người đảm nhiệm', 'success')
+  } catch (e) {
+    select.value = prev || ''
+    toast('Lỗi: ' + (e.response?.data?.error || e.message), 'error')
+  } finally {
+    select.disabled = false
+  }
 }
 
 async function loadProjects(force = false) {
@@ -16844,7 +16970,8 @@ let _dashDiscPerson = '' // user_id (chuỗi) hoặc '' = tất cả
 
 const DISC_COLUMNS = [
   ['stt', 'STT'], ['project', 'Dự án'], ['priority', 'Ưu tiên'], ['leaders', 'Phụ trách chính'],
-  ['supporters', 'Hỗ trợ'], ['status', 'Tình trạng'], ['weekly', 'Tuần này'], ['tasks', 'Task'], ['progress', 'Tiến độ'],
+  ['supporters', 'Hỗ trợ'], ['status', 'Tình trạng'], ['deadline', 'Deadline'],
+  ['weekly', 'Tuần này'], ['tasks', 'Task'], ['progress', 'Tiến độ'],
 ]
 const DISC_PRIORITY_RANK = { high: 0, medium: 1, low: 2 }
 
@@ -16873,11 +17000,21 @@ function discSortValue(r, key) {
     case 'leaders': return r.leaders.map((p) => p.name).join(', ')
     case 'supporters': return r.supporters.map((p) => p.name).join(', ')
     case 'status': return r.status_text
+    case 'deadline': return r.deadline || null
     case 'weekly': return r.weekly.total || null
     case 'tasks': return r.tasks.total || null
     case 'progress': return r.progress_pct
     default: return r.stt
   }
+}
+
+function discDeadlineCell(r) {
+  if (!r.deadline) return '<span class="disc-sub">—</span>'
+  const today = todayLocalISO()
+  const overdue = r.deadline < today
+  const src = r.deadline_source === 'weekly' ? 'KH tuần' : (r.deadline_source === 'project' ? 'Dự án' : '')
+  const cls = overdue ? 'disc-deadline overdue' : 'disc-deadline'
+  return `<span class="${cls}">${escHtml(formatDateVN(r.deadline))}</span>${src ? `<div class="disc-sub">${src}</div>` : ''}`
 }
 
 // Ô trống luôn nằm cuối, kể cả khi giảm dần; hòa thì theo STT.
@@ -17013,6 +17150,7 @@ function renderDashDisciplineBoard() {
       <td data-label="Tình trạng">${r.can_edit
         ? `<textarea class="disc-status-input" rows="1" maxlength="500" placeholder="Nhập tình trạng…" data-pid="${r.project_id}" data-group="${escHtml(group.key)}" oninput="discAutosize(this)" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();this.blur()}" onchange="saveDashDiscStatus(this)">${escHtml(r.status_text)}</textarea>`
         : (r.status_text ? `<div class="disc-status-text">${escHtml(r.status_text)}</div>` : '<span class="disc-sub">—</span>')}</td>
+      <td class="disc-num" data-label="Deadline">${discDeadlineCell(r)}</td>
       <td class="disc-num" data-label="Tuần này">${r.weekly.total ? `${r.weekly.done}/${r.weekly.total}` : '—'}</td>
       <td class="disc-num" data-label="Task">${r.tasks.total ? `${r.tasks.done}/${r.tasks.total}` : '—'}${r.tasks.overdue ? `<div class="disc-sub" style="color:#dc2626">${r.tasks.overdue} trễ</div>` : ''}</td>
       <td class="disc-num font-semibold" data-label="Tiến độ">${pct}</td>

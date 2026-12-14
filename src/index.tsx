@@ -57,6 +57,11 @@ import {
   normalizeProjectPriority,
 } from './discipline-board'
 import {
+  applyProjectOwnership,
+  normalizeOwnershipUserId,
+  syncProjectOwnershipMembers,
+} from './project-ownership'
+import {
   normalizeIsoDate,
   normalizeMoney,
   normalizePaymentStatus,
@@ -2224,6 +2229,14 @@ app.post('/api/projects', authMiddleware, async (c) => {
       if (ctx?.waitUntil) ctx.waitUntil(emailTask)
     } catch (_) { /* local / no executionCtx */ }
 
+    // Đồng bộ project_members với admin_id / leader_id vừa tạo
+    const createdAdminId = normalizeOwnershipUserId(admin_id || user.id)
+    const createdLeaderId = normalizeOwnershipUserId(leader_id)
+    await syncProjectOwnershipMembers(db, Number(projectId), {
+      admin_id: createdAdminId,
+      leader_id: createdLeaderId,
+    })
+
     return c.json({ success: true, id: projectId }, 201)
   } catch (e: any) {
     const msg = String(e?.message || e)
@@ -2343,9 +2356,76 @@ app.put('/api/projects/:id', authMiddleware, async (c) => {
       await applyProjectVatToPayments(db, id, user.id)
     }
 
+    // Đồng bộ project_members khi đổi Project Admin / Project Leader
+    if (data.admin_id !== undefined || data.leader_id !== undefined) {
+      const nextAdmin = data.admin_id !== undefined
+        ? normalizeOwnershipUserId(data.admin_id)
+        : normalizeOwnershipUserId(proj.admin_id)
+      const nextLeader = data.leader_id !== undefined
+        ? normalizeOwnershipUserId(data.leader_id)
+        : normalizeOwnershipUserId(proj.leader_id)
+      await syncProjectOwnershipMembers(db, id, { admin_id: nextAdmin, leader_id: nextLeader }, {
+        prev_admin_id: normalizeOwnershipUserId(proj.admin_id),
+        prev_leader_id: normalizeOwnershipUserId(proj.leader_id),
+      })
+    }
+
     return c.json({ success: true, ...(await syncProjectContractFromPackages(db, id)) })
   } catch (e: any) {
     return c.json({ error: e.message }, 500)
+  }
+})
+
+/** Giao Project Admin / Project Leader — đồng bộ projects.* và project_members.role */
+app.put('/api/projects/:id/ownership', authMiddleware, async (c) => {
+  try {
+    const db = c.env.DB
+    const user = c.get('user') as any
+    const id = parseInt(c.req.param('id'))
+    const body = await c.req.json().catch(() => ({}))
+    const proj = await db.prepare('SELECT id, admin_id, leader_id FROM projects WHERE id = ?').bind(id).first() as any
+    if (!proj) return c.json({ error: 'Dự án không tồn tại' }, 404)
+
+    const isSys = user.role === 'system_admin'
+    const isProjAdmin = Number(proj.admin_id) === Number(user.id)
+    if (!isSys && !isProjAdmin) {
+      return c.json({ error: 'Không có quyền giao người đảm nhiệm dự án này' }, 403)
+    }
+
+    const patch: { admin_id?: number | null; leader_id?: number | null } = {}
+    if (body.admin_id !== undefined) {
+      if (!isSys) return c.json({ error: 'Chỉ System Admin mới đổi được Project Admin' }, 403)
+      patch.admin_id = normalizeOwnershipUserId(body.admin_id)
+    }
+    if (body.leader_id !== undefined) {
+      patch.leader_id = normalizeOwnershipUserId(body.leader_id)
+    }
+    if (!Object.keys(patch).length) return c.json({ error: 'Không có thay đổi' }, 400)
+
+    // Kiểm tra user được gán còn active
+    for (const uid of [patch.admin_id, patch.leader_id]) {
+      if (uid == null) continue
+      const u = await db.prepare('SELECT id FROM users WHERE id = ? AND is_active = 1').bind(uid).first()
+      if (!u) return c.json({ error: 'Người được chọn không tồn tại hoặc đã nghỉ' }, 400)
+    }
+
+    const next = await applyProjectOwnership(db, id, patch)
+    const names = await db.prepare(`
+      SELECT
+        (SELECT full_name FROM users WHERE id = ?) AS admin_name,
+        (SELECT full_name FROM users WHERE id = ?) AS leader_name
+    `).bind(next.admin_id, next.leader_id).first() as any
+
+    return c.json({
+      success: true,
+      admin_id: next.admin_id,
+      leader_id: next.leader_id,
+      admin_name: names?.admin_name || null,
+      leader_name: names?.leader_name || null,
+    })
+  } catch (e: any) {
+    console.error('project ownership error:', e)
+    return c.json({ error: e.message || 'Không cập nhật được người đảm nhiệm' }, 500)
   }
 })
 
@@ -19245,7 +19325,7 @@ app.get('/api/dashboard/discipline-board', authMiddleware, async (c) => {
     const legacyStart = legacyWeekStart(wi.weekStart)
 
     const projects = (await db.prepare(`
-      SELECT p.id, p.code, p.name, p.priority, p.leader_id, p.admin_id
+      SELECT p.id, p.code, p.name, p.priority, p.leader_id, p.admin_id, p.end_date
       FROM projects p
       WHERE p.status = 'active' AND ${access.clause}
     `).bind(...access.params).all()).results as any[]
@@ -19254,7 +19334,7 @@ app.get('/api/dashboard/discipline-board', authMiddleware, async (c) => {
     if (!projects.length) return c.json(empty)
 
     const scope = `p.status = 'active' AND ${access.clause}`
-    const [membersRes, tasksRes, weeklyRes, usersRes, statusRes] = await Promise.all([
+    const [membersRes, tasksRes, weeklyRes, weeklyDlRes, usersRes, statusRes] = await Promise.all([
       db.prepare(`
         SELECT pm.project_id, pm.user_id, pm.role
         FROM project_members pm
@@ -19275,7 +19355,7 @@ app.get('/api/dashboard/discipline-board', authMiddleware, async (c) => {
         GROUP BY project_id, assigned_to
       `).bind(...access.params).all(),
       db.prepare(`
-        SELECT wp.project_id, wpi.assignee_ids,
+        SELECT wp.project_id, wpi.assignee_ids, wpi.target_date,
           CASE WHEN wri.status = 'completed' THEN 1 ELSE 0 END AS done
         FROM weekly_plans wp
         JOIN projects p ON p.id = wp.project_id
@@ -19286,6 +19366,19 @@ app.get('/api/dashboard/discipline-board', authMiddleware, async (c) => {
           AND IFNULL(wpi.category, '') != 'self_report'
           AND ${scope}
       `).bind(wi.weekStart, legacyStart, ...access.params).all(),
+      // Deadline KH tuần: việc chưa xong có hạn (không giới hạn tuần hiện tại)
+      db.prepare(`
+        SELECT wp.project_id, wpi.assignee_ids, wpi.target_date
+        FROM weekly_plans wp
+        JOIN projects p ON p.id = wp.project_id
+        JOIN weekly_plan_items wpi ON wpi.plan_id = wp.id
+        LEFT JOIN weekly_reports wr ON wr.plan_id = wp.id
+        LEFT JOIN weekly_report_items wri ON wri.report_id = wr.id AND wri.plan_item_id = wpi.id
+        WHERE ${scope}
+          AND IFNULL(wpi.category, '') != 'self_report'
+          AND wpi.target_date IS NOT NULL AND TRIM(wpi.target_date) != ''
+          AND IFNULL(wri.status, '') != 'completed'
+      `).bind(...access.params).all(),
       db.prepare(`SELECT id, full_name, department FROM users WHERE is_active = 1`).all(),
       db.prepare(`
         SELECT s.project_id, s.discipline, s.status_text
@@ -19300,6 +19393,7 @@ app.get('/api/dashboard/discipline-board', authMiddleware, async (c) => {
       projects: projects.map((p) => ({
         id: Number(p.id), code: String(p.code || ''), name: String(p.name || ''),
         priority: p.priority ?? null, leader_id: p.leader_id != null ? Number(p.leader_id) : null,
+        end_date: p.end_date ? String(p.end_date).slice(0, 10) : null,
         can_edit: canEditDisciplineStatus(user, p, members.filter((m) => Number(m.project_id) === Number(p.id))),
         // Cùng quy tắc PUT /api/projects/:id
         can_edit_priority: user.role === 'system_admin' || Number(p.admin_id) === Number(user.id),
@@ -19323,6 +19417,12 @@ app.get('/api/dashboard/discipline-board', authMiddleware, async (c) => {
         project_id: Number(w.project_id),
         assignee_ids: parseWeeklyPlanAssigneeIds(w.assignee_ids),
         completed: Number(w.done) === 1,
+        target_date: w.target_date ? String(w.target_date).slice(0, 10) : null,
+      })),
+      weeklyDeadlines: (weeklyDlRes.results as any[]).map((w) => ({
+        project_id: Number(w.project_id),
+        assignee_ids: parseWeeklyPlanAssigneeIds(w.assignee_ids),
+        target_date: String(w.target_date).slice(0, 10),
       })),
     })
 

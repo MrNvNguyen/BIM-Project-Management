@@ -4,6 +4,7 @@ import {
   buildDisciplineBoard,
   departmentToBoardGroup,
   isBoardGroupKey,
+  nearestDeadlineOf,
   normalizeProjectPriority,
 } from './discipline-board'
 
@@ -57,9 +58,9 @@ describe('buildDisciplineBoard', () => {
     { id: 5, full_name: 'Admin', department: 'Quản lý dự án' },
   ]
   const projects = [
-    { id: 10, code: 'B-LOW', name: 'Dự án thấp', priority: 'low', leader_id: 1, can_edit: false, can_edit_priority: false },
-    { id: 11, code: 'A-HIGH', name: 'Dự án cao', priority: 'high', leader_id: 1, can_edit: true, can_edit_priority: true },
-    { id: 12, code: 'C-MID', name: 'Dự án trống', priority: null, leader_id: null, can_edit: false, can_edit_priority: false },
+    { id: 10, code: 'B-LOW', name: 'Dự án thấp', priority: 'low', leader_id: 1, end_date: '2026-12-31', can_edit: false, can_edit_priority: false },
+    { id: 11, code: 'A-HIGH', name: 'Dự án cao', priority: 'high', leader_id: 1, end_date: '2026-12-20', can_edit: true, can_edit_priority: true },
+    { id: 12, code: 'C-MID', name: 'Dự án trống', priority: null, leader_id: null, end_date: null, can_edit: false, can_edit_priority: false },
   ]
   const members = [
     { project_id: 11, user_id: 2, role: 'member' },
@@ -132,5 +133,92 @@ describe('buildDisciplineBoard', () => {
   it('summary counts main vs support per person', () => {
     expect(arch.summary[0]).toMatchObject({ name: 'An Kiến', main: 2, support: 0 })
     expect(arch.summary.find((s) => s.name === 'Bình Kiến')).toMatchObject({ main: 0, support: 2 })
+  })
+
+  it('uses project end_date when there is no unfinished weekly deadline', () => {
+    expect(arch.rows[0].deadline).toBe('2026-12-20')
+    expect(arch.rows[0].deadline_source).toBe('project')
+    expect(arch.rows[1].deadline).toBeNull()
+    expect(arch.rows[2].deadline).toBe('2026-12-31')
+    expect(arch.rows[2].deadline_source).toBe('project')
+  })
+})
+
+describe('nearestDeadlineOf', () => {
+  it('returns the earliest valid YYYY-MM-DD', () => {
+    expect(nearestDeadlineOf(['2026-12-20', '2026-12-10', null, 'bad'])).toBe('2026-12-10')
+    expect(nearestDeadlineOf([null, '', undefined])).toBeNull()
+  })
+})
+
+describe('buildDisciplineBoard deadlines', () => {
+  const users = [
+    { id: 1, full_name: 'An Kiến', department: 'Kiến trúc' },
+    { id: 3, full_name: 'Cường Cấu', department: 'Kết cấu' },
+  ]
+  const projects = [
+    { id: 11, code: 'A-HIGH', name: 'Dự án cao', priority: 'high', leader_id: 1, end_date: '2026-12-20', can_edit: false, can_edit_priority: false },
+  ]
+
+  it('picks the nearer of weekly unfinished target_date and project end_date', () => {
+    const board = buildDisciplineBoard({
+      projects,
+      users,
+      members: [{ project_id: 11, user_id: 1, role: 'project_leader' }],
+      tasks: [],
+      weeklyItems: [],
+      weeklyDeadlines: [
+        { project_id: 11, assignee_ids: [1], target_date: '2026-12-15' },
+        { project_id: 11, assignee_ids: [1], target_date: '2026-12-25' },
+      ],
+    })
+    const row = board.find((g) => g.key === 'architecture')!.rows[0]
+    expect(row.deadline).toBe('2026-12-15')
+    expect(row.deadline_source).toBe('weekly')
+  })
+
+  it('keeps project deadline when it is earlier than weekly', () => {
+    const board = buildDisciplineBoard({
+      projects: [{ ...projects[0], end_date: '2026-12-10' }],
+      users,
+      members: [{ project_id: 11, user_id: 1, role: 'project_leader' }],
+      tasks: [],
+      weeklyItems: [],
+      weeklyDeadlines: [{ project_id: 11, assignee_ids: [1], target_date: '2026-12-15' }],
+    })
+    const row = board.find((g) => g.key === 'architecture')!.rows[0]
+    expect(row.deadline).toBe('2026-12-10')
+    expect(row.deadline_source).toBe('project')
+  })
+
+  it('attributes weekly deadline only to assignee discipline', () => {
+    const board = buildDisciplineBoard({
+      projects: [{ ...projects[0], end_date: null }],
+      users,
+      members: [
+        { project_id: 11, user_id: 1, role: 'project_leader' },
+        { project_id: 11, user_id: 3, role: 'member' },
+      ],
+      tasks: [],
+      weeklyItems: [],
+      weeklyDeadlines: [{ project_id: 11, assignee_ids: [1], target_date: '2026-12-15' }],
+    })
+    expect(board.find((g) => g.key === 'architecture')!.rows[0].deadline).toBe('2026-12-15')
+    expect(board.find((g) => g.key === 'structure')!.rows[0].deadline).toBeNull()
+  })
+
+  it('falls back to unfinished weeklyItems.target_date when weeklyDeadlines omitted', () => {
+    const board = buildDisciplineBoard({
+      projects: [{ ...projects[0], end_date: null }],
+      users,
+      members: [{ project_id: 11, user_id: 1, role: 'project_leader' }],
+      tasks: [],
+      weeklyItems: [
+        { project_id: 11, assignee_ids: [1], completed: false, target_date: '2026-12-18' },
+        { project_id: 11, assignee_ids: [1], completed: true, target_date: '2026-12-01' },
+      ],
+    })
+    expect(board.find((g) => g.key === 'architecture')!.rows[0].deadline).toBe('2026-12-18')
+    expect(board.find((g) => g.key === 'architecture')!.rows[0].deadline_source).toBe('weekly')
   })
 })

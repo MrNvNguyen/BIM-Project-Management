@@ -73,6 +73,8 @@ export type BoardProject = {
   name: string
   priority: string | null
   leader_id: number | null
+  /** Hạn kết thúc dự án (projects.end_date). */
+  end_date: string | null
   /** Người đăng nhập có quyền sửa cột Tình trạng của dự án này (tính ở route). */
   can_edit: boolean
   /** Có quyền đổi ưu tiên dự án (cùng quy tắc PUT /api/projects/:id: system_admin hoặc PM của dự án). */
@@ -81,10 +83,20 @@ export type BoardProject = {
 export type BoardUser = { id: number; full_name: string; department: string | null }
 export type BoardMemberRow = { project_id: number; user_id: number; role: string | null }
 export type BoardTaskRow = { project_id: number; assigned_to: number; total: number; done: number; overdue: number }
-export type BoardWeeklyItem = { project_id: number; assignee_ids: number[]; completed: boolean }
+export type BoardWeeklyItem = {
+  project_id: number
+  assignee_ids: number[]
+  completed: boolean
+  /** Hạn việc tuần (weekly_plan_items.target_date). */
+  target_date?: string | null
+}
 export type BoardStatusInput = { project_id: number; discipline: BoardGroupKey; status_text: string | null }
+/** Việc tuần chưa xong có hạn — dùng tính deadline gần nhất theo bộ môn. */
+export type BoardWeeklyDeadline = { project_id: number; assignee_ids: number[]; target_date: string }
 
 export type BoardPerson = { id: number; name: string }
+
+export type BoardDeadlineSource = 'weekly' | 'project'
 
 export type BoardRow = {
   stt: number
@@ -99,9 +111,22 @@ export type BoardRow = {
   status_text: string
   can_edit: boolean
   can_edit_priority: boolean
+  /** Deadline gần nhất (YYYY-MM-DD): min(hạn KH tuần chưa xong của bộ môn, hạn dự án). */
+  deadline: string | null
+  deadline_source: BoardDeadlineSource | null
   weekly: { total: number; done: number }
   tasks: CountTriple
   progress_pct: number | null
+}
+
+/** Chỉ nhận YYYY-MM-DD; trả ngày sớm nhất hoặc null. */
+export function nearestDeadlineOf(candidates: Array<string | null | undefined>): string | null {
+  const dates = candidates
+    .map((d) => String(d || '').trim().slice(0, 10))
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+  if (!dates.length) return null
+  dates.sort()
+  return dates[0]
 }
 
 export type BoardSummaryRow = { user_id: number; name: string; main: number; support: number }
@@ -127,6 +152,8 @@ export function buildDisciplineBoard(input: {
   tasks: BoardTaskRow[]
   weeklyItems: BoardWeeklyItem[]
   statuses?: BoardStatusInput[]
+  /** Việc tuần chưa xong có hạn (có thể nhiều tuần); dùng tính cột Deadline. */
+  weeklyDeadlines?: BoardWeeklyDeadline[]
 }): BoardGroup[] {
   const userById = new Map(input.users.map((u) => [Number(u.id), u]))
   const groupOfUser = (uid: number): BoardGroupKey | null => {
@@ -191,6 +218,37 @@ export function buildDisciplineBoard(input: {
     statusByProjectGroup.set(`${s.project_id}:${s.discipline}`, s.status_text || '')
   }
 
+  // Deadline KH tuần theo dự án×bộ môn: min target_date của việc chưa xong thuộc bộ môn đó.
+  // Fallback: việc tuần hiện tại chưa xong (weeklyItems) nếu không truyền weeklyDeadlines.
+  const weeklyDeadlineByProjectGroup = new Map<string, string>()
+  const deadlineInputs: BoardWeeklyDeadline[] = input.weeklyDeadlines?.length
+    ? input.weeklyDeadlines
+    : input.weeklyItems
+      .filter((w) => !w.completed && w.target_date)
+      .map((w) => ({
+        project_id: Number(w.project_id),
+        assignee_ids: w.assignee_ids,
+        target_date: String(w.target_date),
+      }))
+  for (const item of deadlineInputs) {
+    const date = nearestDeadlineOf([item.target_date])
+    if (!date) continue
+    const groups = new Set<BoardGroupKey>()
+    for (const uid of item.assignee_ids) {
+      const g = groupOfUser(uid)
+      if (g) groups.add(g)
+    }
+    // Không gắn được bộ môn → áp cho cả 3 tab (deadline dự án vẫn còn riêng).
+    if (!groups.size) {
+      for (const g of BOARD_GROUPS) groups.add(g.key)
+    }
+    for (const g of groups) {
+      const key = `${item.project_id}:${g}`
+      const cur = weeklyDeadlineByProjectGroup.get(key)
+      weeklyDeadlineByProjectGroup.set(key, nearestDeadlineOf([cur, date])!)
+    }
+  }
+
   const byName = (a: BoardPerson, b: BoardPerson) => a.name.localeCompare(b.name, 'vi', { sensitivity: 'base' })
 
   return BOARD_GROUPS.map(({ key, label }) => {
@@ -221,6 +279,16 @@ export function buildDisciplineBoard(input: {
       const tasks = taskByProjectGroup.get(`${p.id}:${key}`) || { total: 0, done: 0, overdue: 0 }
       const weekly = weeklyByProjectGroup.get(`${p.id}:${key}`) || { total: 0, done: 0 }
       const priority = normalizeProjectPriority(p.priority) ?? 'medium'
+      const weeklyDl = weeklyDeadlineByProjectGroup.get(`${p.id}:${key}`) || null
+      const projectDl = nearestDeadlineOf([p.end_date])
+      const deadline = nearestDeadlineOf([weeklyDl, projectDl])
+      let deadline_source: BoardDeadlineSource | null = null
+      if (deadline) {
+        if (weeklyDl && weeklyDl === deadline) deadline_source = 'weekly'
+        else if (projectDl && projectDl === deadline) deadline_source = 'project'
+        else if (weeklyDl) deadline_source = 'weekly'
+        else deadline_source = 'project'
+      }
       return {
         stt: i + 1,
         project_id: Number(p.id),
@@ -233,6 +301,8 @@ export function buildDisciplineBoard(input: {
         status_text: statusByProjectGroup.get(`${p.id}:${key}`) || '',
         can_edit: !!p.can_edit,
         can_edit_priority: !!p.can_edit_priority,
+        deadline,
+        deadline_source,
         weekly,
         tasks,
         progress_pct: boardProgressOf(tasks, weekly),

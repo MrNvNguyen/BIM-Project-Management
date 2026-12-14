@@ -534,6 +534,19 @@
     .disc-table td { padding: 6px 8px; border: 1px solid var(--shell-border); color: var(--shell-text); vertical-align: top; overflow-wrap: anywhere; }
     .disc-table td.disc-num { text-align: center; white-space: nowrap; }
     .disc-sub { color: var(--shell-text-muted); font-size: 11px; }
+    .disc-deadline.overdue { color: #dc2626; font-weight: 600; }
+    .own-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .own-table th { background: #00A651; color: #fff; padding: 8px 10px; text-align: left; font-weight: 600; white-space: nowrap; }
+    .own-table td { padding: 8px 10px; border-bottom: 1px solid var(--shell-border); vertical-align: middle; color: var(--shell-text); }
+    .own-table select { width: 100%; min-width: 160px; border: 1px solid var(--shell-border); border-radius: 6px; padding: 5px 8px; background: var(--shell-input-bg); color: var(--shell-text); font-size: 12px; }
+    .own-table .own-muted { color: var(--shell-text-muted); font-size: 11px; }
+    @media (max-width: 768px) {
+      .own-table thead { display: none; }
+      .own-table tr { display: block; border: 1px solid var(--shell-border); border-radius: 8px; margin-bottom: 10px; padding: 8px; }
+      .own-table td { display: flex; justify-content: space-between; gap: 8px; border: none; padding: 6px 4px; }
+      .own-table td::before { content: attr(data-label); font-weight: 600; color: var(--shell-text-muted); flex: 0 0 40%; }
+      .own-table td[data-label="STT"] { display: none; }
+    }
     .disc-prio { font-weight: 600; font-size: 11px; }
     .disc-prio.high { color: #dc2626; }
     .disc-prio.medium { color: #d97706; }
@@ -3526,6 +3539,9 @@
       <div class="nav-item" onclick="navigate('projects')" data-tooltip="Dự án">
         <i class="fas fa-project-diagram"></i><span>Dự án</span>
       </div>
+      <div class="nav-item pmo-only" onclick="navigate('project-ownership')" data-tooltip="Giao Project Admin / Project Leader cho từng dự án" style="display:none">
+        <i class="fas fa-user-tie"></i><span>Người đảm nhiệm</span>
+      </div>
       <div class="nav-item" onclick="navigate('tasks')" data-tooltip="Công việc">
         <i class="fas fa-tasks"></i><span>Công việc</span>
       </div>
@@ -4180,6 +4196,31 @@
 
         <div id="projectsGrid"></div>
         <div id="projectPagination"></div>
+      </div>
+
+      <!-- ========== NGƯỜI ĐẢM NHIỆM DỰ ÁN ========== -->
+      <div id="page-project-ownership" class="page">
+        <div class="flex justify-between items-center mb-6 flex-wrap gap-3">
+          <div>
+            <h1 class="text-2xl font-bold text-gray-800">Người đảm nhiệm dự án</h1>
+            <p class="text-gray-500 text-sm">Giao Project Admin và Project Leader — đồng bộ với thành viên dự án</p>
+          </div>
+        </div>
+        <div class="card mb-4">
+          <div class="flex flex-wrap gap-3 items-center">
+            <input type="text" id="ownSearch" placeholder="🔍 Tìm dự án…" class="input-field" style="width:250px" oninput="renderProjectOwnership()">
+            <select id="ownStatusFilter" class="select-field" style="width:160px" onchange="renderProjectOwnership()">
+              <option value="">Tất cả trạng thái</option>
+              <option value="active" selected>Đang hoạt động</option>
+              <option value="planning">Lập kế hoạch</option>
+              <option value="on_hold">Tạm dừng</option>
+              <option value="completed">Hoàn thành</option>
+            </select>
+          </div>
+        </div>
+        <div class="card overflow-x-auto">
+          <div id="ownBody" class="text-sm text-gray-400 py-4 text-center">Đang tải…</div>
+        </div>
       </div>
 
       <!-- PROJECT DETAIL (sub-page) -->
@@ -9551,7 +9592,7 @@
 </div>
 
 <!-- Zoom prevention + chart resize handler -->
-<script src="/static/app.js?v=20261210d"></script>
+<script src="/static/app.js?v=20261214b"></script>
 <script src="/static/design-hstk.js?v=20261008h"></script>
 <script>
   // Lazy-load executive dashboard chỉ khi vào trang PMO
