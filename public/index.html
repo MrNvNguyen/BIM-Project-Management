@@ -538,11 +538,12 @@
     .own-table { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
     .own-table th { background: #00A651; color: #fff; padding: 8px 10px; text-align: left; font-weight: 600; white-space: nowrap; }
     .own-table td { padding: 8px 10px; border-bottom: 1px solid var(--shell-border); vertical-align: middle; color: var(--shell-text); text-align: left; }
-    .own-table col.own-col-stt { width: 52px; }
-    .own-table col.own-col-project { width: 280px; }
-    .own-table col.own-col-status { width: 120px; }
-    .own-table col.own-col-admin,
-    .own-table col.own-col-leader { width: 180px; }
+    .own-table col.own-col-stt { width: 48px; }
+    .own-table col.own-col-project { width: 240px; }
+    .own-table col.own-col-status { width: 110px; }
+    .own-table col.own-col-admin { width: 160px; }
+    .own-table col.own-col-disc { width: 150px; }
+    .own-table th.own-th-disc { font-size: 11px; white-space: normal; line-height: 1.25; }
     .own-table td.own-project {
       text-align: left; width: 280px; max-width: 280px;
       white-space: normal; overflow-wrap: anywhere; word-break: break-word; vertical-align: top;
@@ -556,6 +557,13 @@
     .own-table select { width: 100%; min-width: 0; border: 1px solid var(--shell-border); border-radius: 6px; padding: 5px 8px; background: var(--shell-input-bg); color: var(--shell-text); font-size: 12px; }
     .own-table .own-muted { color: var(--shell-text-muted); font-size: 11px; text-align: left; }
     #ownBody { text-align: left; }
+    .own-mine-filter {
+      display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none;
+      font-size: 13px; color: var(--shell-text); padding: 6px 10px; border: 1px solid var(--shell-border);
+      border-radius: 8px; background: var(--shell-input-bg);
+    }
+    .own-mine-filter:hover { border-color: #00A651; }
+    .own-mine-filter input { width: 15px; height: 15px; accent-color: #00A651; cursor: pointer; }
     @media (max-width: 768px) {
       .own-table { table-layout: auto; }
       .own-table thead { display: none; }
@@ -4222,7 +4230,7 @@
         <div class="flex justify-between items-center mb-6 flex-wrap gap-3">
           <div>
             <h1 class="text-2xl font-bold text-gray-800">Người đảm nhiệm dự án</h1>
-            <p class="text-gray-500 text-sm">Giao Project Admin và Project Leader — đồng bộ với thành viên dự án</p>
+            <p class="text-gray-500 text-sm">Giao Project Admin và Leader theo bộ môn (KT / KC / MEPF) — đồng bộ thành viên dự án</p>
           </div>
         </div>
         <div class="card mb-4">
@@ -4237,6 +4245,10 @@
               <option value="on_hold">Tạm dừng</option>
               <option value="completed">Hoàn thành</option>
             </select>
+            <label class="own-mine-filter" title="Chỉ dự án bạn là Project Admin hoặc Project Leader">
+              <input type="checkbox" id="ownMineFilter" onchange="setOwnMineFilter(this.checked)">
+              <span>Của tôi</span>
+            </label>
           </div>
         </div>
         <div class="card overflow-x-auto">
@@ -9613,7 +9625,7 @@
 </div>
 
 <!-- Zoom prevention + chart resize handler -->
-<script src="/static/app.js?v=20261214c"></script>
+<script src="/static/app.js?v=20261214e"></script>
 <script src="/static/design-hstk.js?v=20261008h"></script>
 <script>
   // Lazy-load executive dashboard chỉ khi vào trang PMO

@@ -1,12 +1,23 @@
 /**
  * Đồng bộ projects.admin_id / leader_id với project_members.role
- * (project_admin / project_leader).
+ * (project_admin / project_leader), và trưởng bộ môn (KT / KC / MEPF).
  */
+
+import { BOARD_GROUPS, isBoardGroupKey, type BoardGroupKey } from './discipline-board'
 
 export type ProjectOwnershipIds = {
   admin_id: number | null
   leader_id: number | null
 }
+
+export type DisciplineLeaderRow = {
+  project_id: number
+  board_group: BoardGroupKey
+  leader_id: number
+  leader_name?: string | null
+}
+
+export const DISCIPLINE_LEADER_GROUPS = BOARD_GROUPS
 
 /** Chuẩn hóa id người dùng từ JSON/DB; null/0/NaN → null. */
 export function normalizeOwnershipUserId(raw: unknown): number | null {
@@ -100,6 +111,7 @@ export async function syncProjectOwnershipMembers(
   const demoteIfNeeded = async (uid: number | null) => {
     if (!uid) return
     if (uid === adminId || uid === leaderId) return
+    if (await isProjectDisciplineLeader(db, pid, uid)) return
     const mem = await db
       .prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ?')
       .bind(pid, uid)
@@ -132,4 +144,107 @@ export async function syncProjectOwnershipMembers(
   // Admin trước (ưu tiên cao hơn nếu trùng leader)
   await upsert(adminId, 'project_admin')
   if (leaderId && leaderId !== adminId) await upsert(leaderId, 'project_leader')
+}
+
+export async function isProjectDisciplineLeader(
+  db: DbLike,
+  projectId: number,
+  userId: number
+): Promise<boolean> {
+  const row = await db
+    .prepare(
+      'SELECT 1 AS ok FROM project_discipline_leaders WHERE project_id = ? AND leader_id = ? LIMIT 1'
+    )
+    .bind(Number(projectId), Number(userId))
+    .first<{ ok?: number }>()
+  return !!row
+}
+
+/** Gán / xóa trưởng bộ môn; đồng bộ project_members.role = project_leader. */
+export async function applyProjectDisciplineLeader(
+  db: DbLike,
+  projectId: number,
+  boardGroup: BoardGroupKey,
+  leaderIdRaw: unknown
+): Promise<{ board_group: BoardGroupKey; leader_id: number | null }> {
+  if (!isBoardGroupKey(boardGroup)) throw new Error('Bộ môn không hợp lệ')
+  const pid = Number(projectId)
+  const nextLeaderId = normalizeOwnershipUserId(leaderIdRaw)
+
+  const prev = await db
+    .prepare(
+      'SELECT leader_id FROM project_discipline_leaders WHERE project_id = ? AND board_group = ?'
+    )
+    .bind(pid, boardGroup)
+    .first<{ leader_id?: number }>()
+  const prevLeaderId = normalizeOwnershipUserId(prev?.leader_id)
+
+  if (nextLeaderId == null) {
+    await db
+      .prepare('DELETE FROM project_discipline_leaders WHERE project_id = ? AND board_group = ?')
+      .bind(pid, boardGroup)
+      .run()
+  } else {
+    await db
+      .prepare(
+        `INSERT INTO project_discipline_leaders (project_id, board_group, leader_id, updated_at)
+         VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+         ON CONFLICT(project_id, board_group) DO UPDATE SET
+           leader_id = excluded.leader_id,
+           updated_at = CURRENT_TIMESTAMP`
+      )
+      .bind(pid, boardGroup, nextLeaderId)
+      .run()
+  }
+
+  const proj = await db
+    .prepare('SELECT admin_id, leader_id FROM projects WHERE id = ?')
+    .bind(pid)
+    .first<{ admin_id?: number | null; leader_id?: number | null }>()
+
+  const adminId = normalizeOwnershipUserId(proj?.admin_id)
+  const overallLeaderId = normalizeOwnershipUserId(proj?.leader_id)
+
+  const upsertLeaderMember = async (uid: number | null) => {
+    if (!uid) return
+    if (uid === adminId) {
+      await db
+        .prepare(
+          'INSERT OR REPLACE INTO project_members (project_id, user_id, role) VALUES (?, ?, ?)'
+        )
+        .bind(pid, uid, 'project_admin')
+        .run()
+      return
+    }
+    await db
+      .prepare(
+        'INSERT OR REPLACE INTO project_members (project_id, user_id, role) VALUES (?, ?, ?)'
+      )
+      .bind(pid, uid, 'project_leader')
+      .run()
+  }
+
+  await upsertLeaderMember(nextLeaderId)
+
+  if (prevLeaderId && prevLeaderId !== nextLeaderId) {
+    if (
+      prevLeaderId !== adminId
+      && prevLeaderId !== overallLeaderId
+      && !(await isProjectDisciplineLeader(db, pid, prevLeaderId))
+    ) {
+      const mem = await db
+        .prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ?')
+        .bind(pid, prevLeaderId)
+        .first<{ role?: string }>()
+      const role = String(mem?.role || '').toLowerCase()
+      if (role === 'project_leader' || role === 'leader') {
+        await db
+          .prepare('UPDATE project_members SET role = ? WHERE project_id = ? AND user_id = ?')
+          .bind('member', pid, prevLeaderId)
+          .run()
+      }
+    }
+  }
+
+  return { board_group: boardGroup, leader_id: nextLeaderId }
 }

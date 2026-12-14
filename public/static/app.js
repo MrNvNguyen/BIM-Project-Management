@@ -2214,19 +2214,47 @@ async function fetchProjectsCached(force = false, fields) {
 // NGƯỜI ĐẢM NHIỆM DỰ ÁN — giao Project Admin / Project Leader
 // ================================================================
 let _ownProjects = []
-let _ownFilters = { client: '', projectId: '', adminId: '' }
+let _ownFilters = { client: '', projectId: '', adminId: '', mine: false }
+/** project_id → { architecture, structure, mepf } leader_id */
+let _ownDiscLeaders = {}
+const OWN_DISC_GROUPS = [
+  { key: 'architecture', label: 'Leader KT', short: 'Kiến trúc' },
+  { key: 'structure', label: 'Leader KC', short: 'Kết cấu' },
+  { key: 'mepf', label: 'Leader MEPF', short: 'MEPF' },
+]
+
+function setOwnMineFilter(checked) {
+  _ownFilters.mine = !!checked
+  const el = $('ownMineFilter')
+  if (el) el.checked = _ownFilters.mine
+  renderProjectOwnership()
+}
+
+function ownDiscLeadMapFromList(leaders) {
+  const map = {}
+  for (const row of leaders || []) {
+    const pid = Number(row.project_id)
+    if (!map[pid]) map[pid] = { architecture: null, structure: null, mepf: null }
+    if (OWN_DISC_GROUPS.some((g) => g.key === row.board_group)) {
+      map[pid][row.board_group] = Number(row.leader_id) || null
+    }
+  }
+  return map
+}
 
 async function loadProjectOwnership() {
   const body = $('ownBody')
   if (body) body.textContent = 'Đang tải…'
   try {
-    const [projects, users] = await Promise.all([
+    const [projects, users, disc] = await Promise.all([
       api('/projects'),
       api('/users'),
+      api('/projects/discipline-leaders').catch(() => ({ leaders: [] })),
     ])
     _ownProjects = projects || []
     allUsers = users || allUsers
     allProjects = _ownProjects
+    _ownDiscLeaders = ownDiscLeadMapFromList(disc?.leaders)
     _projectsCacheAt = Date.now()
     _projectsCacheKind = 'full'
     refreshProjectRoleCache()
@@ -2285,6 +2313,28 @@ function setupProjectOwnershipFilters() {
     fullWidth: true,
     onchange: (val) => { _ownFilters.adminId = val || ''; renderProjectOwnership() },
   })
+  const mineEl = $('ownMineFilter')
+  if (mineEl) mineEl.checked = !!_ownFilters.mine
+}
+
+function ownUsersForBoardGroup(activeUsers, boardGroup) {
+  const matched = activeUsers.filter((u) => {
+    // departmentToBoardGroup không có trên FE — map gần giống discipline-board
+    const d = String(u.department || '')
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/gi, 'd').toLowerCase().trim()
+    if (!d) return false
+    if (boardGroup === 'architecture') return d.includes('kien truc') || d === 'aa' || d === 'architecture'
+    if (boardGroup === 'structure') return d.includes('ket cau') || d === 'es' || d === 'structure'
+    if (boardGroup === 'mepf') {
+      return d.includes('mep') || d.includes('co dien') || d.includes('dien') || d.includes('nuoc')
+        || d.includes('dieu hoa') || d.includes('thong gio') || d.includes('hvac')
+        || d.includes('chua chay') || d.includes('pccc')
+        || d === 'em' || d === 'ee' || d === 'ep' || d === 'ef'
+    }
+    return false
+  })
+  return matched.length ? matched : activeUsers
 }
 
 function renderProjectOwnership() {
@@ -2294,11 +2344,18 @@ function renderProjectOwnership() {
   const client = _ownFilters.client
   const projectId = _ownFilters.projectId
   const adminId = _ownFilters.adminId
+  const mine = !!_ownFilters.mine
+  const myId = Number(currentUser?.id)
   const rows = (_ownProjects || []).filter((p) => {
     if (status && p.status !== status) return false
     if (client && String(p.client || '').trim() !== client) return false
     if (projectId && String(p.id) !== String(projectId)) return false
     if (adminId && String(p.admin_id || '') !== String(adminId)) return false
+    if (mine && myId) {
+      const disc = _ownDiscLeaders[Number(p.id)] || {}
+      const isDiscLead = OWN_DISC_GROUPS.some((g) => Number(disc[g.key]) === myId)
+      if (Number(p.admin_id) !== myId && Number(p.leader_id) !== myId && !isDiscLead) return false
+    }
     return true
   })
   if (!rows.length) {
@@ -2325,35 +2382,44 @@ function renderProjectOwnership() {
       `<option value="${u.id}" ${Number(u.id) === Number(selectedId) ? 'selected' : ''}>${escHtml(u.full_name)}</option>`
     ).join('')
   }
+  const discHeaders = OWN_DISC_GROUPS.map((g) =>
+    `<th class="own-th-disc" title="Trưởng bộ môn ${g.short}">${g.label}</th>`
+  ).join('')
   body.innerHTML = `<table class="own-table">
     <colgroup>
       <col class="own-col-stt">
       <col class="own-col-project">
       <col class="own-col-status">
       <col class="own-col-admin">
-      <col class="own-col-leader">
+      <col class="own-col-disc"><col class="own-col-disc"><col class="own-col-disc">
     </colgroup>
     <thead><tr>
       <th>STT</th><th>Dự án</th><th>Trạng thái</th>
-      <th>Project Admin</th><th>Project Leader</th>
+      <th>Project Admin</th>${discHeaders}
     </tr></thead>
     <tbody>${rows.map((p, i) => {
       const canEditAdmin = isSys
       const canEditLeader = isSys || Number(p.admin_id) === Number(currentUser?.id)
       const adminsForRow = ensureUser(adminCandidates, p.admin_id)
-      const leadersForRow = ensureUser(activeUsers, p.leader_id)
       const adminCell = canEditAdmin
         ? `<select data-pid="${p.id}" data-field="admin_id" data-prev="${p.admin_id || ''}" onchange="saveProjectOwnership(this)">${optHtml(adminsForRow, p.admin_id, '')}</select>`
         : `<span>${escHtml(p.admin_name || '—')}</span>`
-      const leaderCell = canEditLeader
-        ? `<select data-pid="${p.id}" data-field="leader_id" data-prev="${p.leader_id || ''}" onchange="saveProjectOwnership(this)">${optHtml(leadersForRow, p.leader_id, '-- Chọn leader --')}</select>`
-        : `<span>${escHtml(p.leader_name || '—')}</span>`
+      const discMap = _ownDiscLeaders[Number(p.id)] || {}
+      const discCells = OWN_DISC_GROUPS.map((g) => {
+        const lid = discMap[g.key] || null
+        const name = lid ? (byId.get(Number(lid))?.full_name || (allUsers || []).find((u) => Number(u.id) === Number(lid))?.full_name || '—') : '—'
+        if (!canEditLeader) {
+          return `<td data-label="${escHtml(g.label)}"><span>${escHtml(name)}</span></td>`
+        }
+        const candidates = ensureUser(ownUsersForBoardGroup(activeUsers, g.key), lid)
+        return `<td data-label="${escHtml(g.label)}"><select data-pid="${p.id}" data-group="${g.key}" data-prev="${lid || ''}" onchange="saveProjectDisciplineLeader(this)" title="${escHtml(g.short)}">${optHtml(candidates, lid, '-- Chọn --')}</select></td>`
+      }).join('')
       return `<tr>
         <td data-label="STT">${i + 1}</td>
         <td class="own-project" data-label="Dự án"><button type="button" class="own-proj-link" title="Mở dự án" onclick="openProjectDetail(${Number(p.id)})">${escHtml(p.name)}</button><div class="own-muted">${escHtml(p.code || '')}</div></td>
         <td data-label="Trạng thái">${escHtml(statusLabel[p.status] || p.status || '—')}</td>
         <td data-label="Project Admin">${adminCell}</td>
-        <td data-label="Project Leader">${leaderCell}</td>
+        ${discCells}
       </tr>`
     }).join('')}</tbody>
   </table>`
@@ -2388,6 +2454,33 @@ async function saveProjectOwnership(select) {
     select.dataset.prev = value == null ? '' : String(value)
     refreshProjectRoleCache()
     toast('Đã cập nhật người đảm nhiệm', 'success')
+  } catch (e) {
+    select.value = prev || ''
+    toast('Lỗi: ' + (e.response?.data?.error || e.message), 'error')
+  } finally {
+    select.disabled = false
+  }
+}
+
+async function saveProjectDisciplineLeader(select) {
+  const projectId = Number(select.dataset.pid)
+  const boardGroup = select.dataset.group
+  const prev = select.dataset.prev
+  const raw = select.value
+  const value = raw === '' ? null : Number(raw)
+  select.disabled = true
+  try {
+    const res = await api(`/projects/${projectId}/discipline-leaders`, {
+      method: 'put',
+      data: { board_group: boardGroup, leader_id: value },
+    })
+    if (!_ownDiscLeaders[projectId]) {
+      _ownDiscLeaders[projectId] = { architecture: null, structure: null, mepf: null }
+    }
+    _ownDiscLeaders[projectId][boardGroup] = res.leader_id
+    select.dataset.prev = value == null ? '' : String(value)
+    refreshProjectRoleCache()
+    toast(`Đã cập nhật ${OWN_DISC_GROUPS.find((g) => g.key === boardGroup)?.short || 'bộ môn'}`, 'success')
   } catch (e) {
     select.value = prev || ''
     toast('Lỗi: ' + (e.response?.data?.error || e.message), 'error')

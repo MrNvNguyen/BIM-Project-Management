@@ -57,7 +57,9 @@ import {
   normalizeProjectPriority,
 } from './discipline-board'
 import {
+  applyProjectDisciplineLeader,
   applyProjectOwnership,
+  DISCIPLINE_LEADER_GROUPS,
   normalizeOwnershipUserId,
   syncProjectOwnershipMembers,
 } from './project-ownership'
@@ -2057,6 +2059,41 @@ app.get('/api/projects', authMiddleware, async (c) => {
   }
 })
 
+/** Danh sách trưởng bộ môn (KT / KC / MEPF) — phải trước /projects/:id */
+app.get('/api/projects/discipline-leaders', authMiddleware, async (c) => {
+  try {
+    const db = c.env.DB
+    const user = c.get('user') as any
+    let sql = `
+      SELECT pdl.project_id, pdl.board_group, pdl.leader_id, u.full_name AS leader_name
+      FROM project_discipline_leaders pdl
+      JOIN projects p ON p.id = pdl.project_id
+      LEFT JOIN users u ON u.id = pdl.leader_id
+    `
+    const params: number[] = []
+    if (user.role !== 'system_admin') {
+      sql += ` WHERE p.id IN (SELECT project_id FROM project_members WHERE user_id = ?)
+        OR p.admin_id = ? OR p.leader_id = ?`
+      params.push(user.id, user.id, user.id)
+    }
+    const rows = params.length
+      ? await db.prepare(sql).bind(...params).all()
+      : await db.prepare(sql).all()
+    return c.json({
+      groups: DISCIPLINE_LEADER_GROUPS,
+      leaders: (rows.results || []).map((r: any) => ({
+        project_id: Number(r.project_id),
+        board_group: r.board_group,
+        leader_id: Number(r.leader_id),
+        leader_name: r.leader_name || null,
+      })),
+    })
+  } catch (e: any) {
+    console.error('discipline-leaders list error:', e)
+    return c.json({ error: 'Không tải được trưởng bộ môn' }, 500)
+  }
+})
+
 app.get('/api/projects/:id', authMiddleware, async (c) => {
   try {
     const db = c.env.DB
@@ -2426,6 +2463,52 @@ app.put('/api/projects/:id/ownership', authMiddleware, async (c) => {
   } catch (e: any) {
     console.error('project ownership error:', e)
     return c.json({ error: e.message || 'Không cập nhật được người đảm nhiệm' }, 500)
+  }
+})
+
+/** Gán trưởng bộ môn cho một dự án */
+app.put('/api/projects/:id/discipline-leaders', authMiddleware, async (c) => {
+  try {
+    const db = c.env.DB
+    const user = c.get('user') as any
+    const id = parseInt(c.req.param('id'))
+    const body = await c.req.json().catch(() => ({}))
+    const boardGroup = String(body.board_group || '').trim()
+    if (!isBoardGroupKey(boardGroup)) {
+      return c.json({ error: 'Bộ môn không hợp lệ (architecture | structure | mepf)' }, 400)
+    }
+
+    const proj = await db.prepare('SELECT id, admin_id FROM projects WHERE id = ?').bind(id).first() as any
+    if (!proj) return c.json({ error: 'Dự án không tồn tại' }, 404)
+    const isSys = user.role === 'system_admin'
+    const isProjAdmin = Number(proj.admin_id) === Number(user.id)
+    if (!isSys && !isProjAdmin) {
+      return c.json({ error: 'Không có quyền giao trưởng bộ môn dự án này' }, 403)
+    }
+
+    const leaderId = body.leader_id === undefined ? undefined : normalizeOwnershipUserId(body.leader_id)
+    if (leaderId === undefined) return c.json({ error: 'Thiếu leader_id' }, 400)
+    if (leaderId != null) {
+      const u = await db.prepare('SELECT id FROM users WHERE id = ? AND is_active = 1').bind(leaderId).first()
+      if (!u) return c.json({ error: 'Người được chọn không tồn tại hoặc đã nghỉ' }, 400)
+    }
+
+    const next = await applyProjectDisciplineLeader(db, id, boardGroup, leaderId)
+    let leaderName: string | null = null
+    if (next.leader_id) {
+      const u = await db.prepare('SELECT full_name FROM users WHERE id = ?').bind(next.leader_id).first() as any
+      leaderName = u?.full_name || null
+    }
+    return c.json({
+      success: true,
+      project_id: id,
+      board_group: next.board_group,
+      leader_id: next.leader_id,
+      leader_name: leaderName,
+    })
+  } catch (e: any) {
+    console.error('discipline-leaders put error:', e)
+    return c.json({ error: e.message || 'Không cập nhật được trưởng bộ môn' }, 500)
   }
 })
 
