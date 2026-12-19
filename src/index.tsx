@@ -13700,6 +13700,153 @@ app.get('/api/analytics/financial-by-project', authMiddleware, adminOnly, async 
   }
 })
 
+/**
+ * GET /api/analytics/project-bubbles?year=YYYY
+ * Biểu đồ bong bóng lời/lỗ — chỉ trả chỉ số tương đối (0–100), không trả số tiền.
+ * Dùng cùng nguồn tài chính với financial-by-project (SSOT).
+ */
+app.get('/api/analytics/project-bubbles', authMiddleware, adminOnly, async (c) => {
+  try {
+    const db = c.env.DB
+    const fySettings = await getFiscalYearSettings(db)
+    const { year } = c.req.query()
+    const fyYear = year ? parseInt(year) : new Date().getFullYear()
+    const { startDate: fyStart, endDate: fyEnd } = getFiscalYearDateRange(fyYear, fySettings)
+    const fyLabel = getFiscalYearLabel(fyYear, fySettings)
+
+    const projects = await db.prepare(`
+      SELECT id, code, name, status, contract_value, management_fee_pct
+      FROM projects WHERE status != 'cancelled'
+      ORDER BY name ASC
+    `).all()
+
+    const revRows = await db.prepare(`
+      SELECT project_id,
+        SUM(CASE WHEN payment_status IN ('paid','partial') AND revenue_date >= ? AND revenue_date <= ? THEN amount ELSE 0 END) as revenue_collected
+      FROM project_revenues
+      WHERE ${revenueFromPackagePaymentSql('project_revenues')}
+      GROUP BY project_id
+    `).bind(fyStart, fyEnd).all()
+
+    const pendingBookedRows = await db.prepare(`
+      SELECT pr.project_id, COALESCE(SUM(pr.amount), 0) as pending_booked
+      FROM project_revenues pr
+      JOIN payment_requests pq ON pq.revenue_id = pr.id
+      WHERE pr.payment_status = 'pending'
+        AND pq.request_date >= ? AND pq.request_date <= ?
+        AND ${paymentOnPackageSql('pq')}
+      GROUP BY pr.project_id
+    `).bind(fyStart, fyEnd).all()
+    const pendingBookedMap: Record<number, number> = {}
+    for (const r of (pendingBookedRows.results || []) as any[]) {
+      pendingBookedMap[Number(r.project_id)] = Number(r.pending_booked) || 0
+    }
+
+    const directCostRows = await db.prepare(`
+      SELECT project_id, SUM(amount) as direct_cost
+      FROM project_costs
+      WHERE cost_date >= ? AND cost_date <= ? AND cost_type != 'salary'
+      GROUP BY project_id
+    `).bind(fyStart, fyEnd).all()
+
+    const OVERTIME_FACTOR_BUB = await getOvertimeFactor(db)
+    const rtMap = await computeRealtimeLaborByProject(db, OVERTIME_FACTOR_BUB, fyStart, fyEnd)
+
+    const sharedAllocRows = await db.prepare(`
+      SELECT sca.project_id, SUM(sca.allocated_amount) as shared_cost
+      FROM shared_cost_allocations sca
+      JOIN shared_costs sc ON sc.id = sca.shared_cost_id
+      WHERE sc.year = ? AND sc.status != 'deleted'
+      GROUP BY sca.project_id
+    `).bind(fyYear).all()
+
+    // Chi phí vận hành phòng (shared_costs NTC) — chỉ dùng để vẽ mốc, không trả số tiền
+    const opexRow = await db.prepare(`
+      SELECT COALESCE(SUM(amount), 0) AS opex
+      FROM shared_costs
+      WHERE year = ? AND status != 'deleted'
+    `).bind(fyYear).first() as any
+    const deptOpex = Number(opexRow?.opex) || 0
+
+    const revMap: Record<number, number> = {}
+    for (const r of (revRows.results || []) as any[]) {
+      revMap[Number(r.project_id)] = (Number(r.revenue_collected) || 0) + (pendingBookedMap[Number(r.project_id)] || 0)
+    }
+    const directMap: Record<number, number> = {}
+    for (const r of (directCostRows.results || []) as any[]) {
+      directMap[Number(r.project_id)] = Number(r.direct_cost) || 0
+    }
+    const sharedMap: Record<number, number> = {}
+    for (const r of (sharedAllocRows.results || []) as any[]) {
+      sharedMap[Number(r.project_id)] = Number(r.shared_cost) || 0
+    }
+
+    type Raw = {
+      id: number; code: string; name: string; status: string
+      revenue: number; cost: number; profit: number; contract: number
+    }
+    const raws: Raw[] = ((projects.results || []) as any[]).map((p: any) => {
+      const pid = Number(p.id)
+      const revenue = revMap[pid] || 0
+      const labor = rtMap.get(pid)?.labor_cost || 0
+      const cost = (directMap[pid] || 0) + labor + (sharedMap[pid] || 0)
+      return {
+        id: pid,
+        code: String(p.code || ''),
+        name: String(p.name || ''),
+        status: String(p.status || ''),
+        revenue,
+        cost,
+        profit: revenue - cost,
+        contract: Number(p.contract_value) || 0,
+      }
+    })
+
+    const maxRev = Math.max(1, ...raws.map((r) => r.revenue))
+    const maxAbsProfit = Math.max(1, ...raws.map((r) => Math.abs(r.profit)))
+    const maxContract = Math.max(1, ...raws.map((r) => r.contract))
+
+    // Mốc đường ngang: 0 = hòa vốn dự án. Có opex phòng → đánh dấu has_opex_line.
+    const bubbles = raws.map((r) => {
+      const y = Math.round((r.profit / maxAbsProfit) * 100)
+      let outcome: 'profit' | 'loss' | 'neutral' = 'neutral'
+      if (y > 5) outcome = 'profit'
+      else if (y < -5) outcome = 'loss'
+      const sizeRatio = r.contract / maxContract
+      const size_band = sizeRatio >= 0.66 ? 'large' : sizeRatio >= 0.33 ? 'medium' : 'small'
+      const rPx = Math.round(8 + sizeRatio * 22)
+      return {
+        id: r.id,
+        code: r.code,
+        name: r.name,
+        status: r.status,
+        x: Math.round((r.revenue / maxRev) * 100),
+        y,
+        r: rPx,
+        size_band,
+        outcome,
+      }
+    })
+
+    const profit_count = bubbles.filter((b) => b.outcome === 'profit').length
+    const loss_count = bubbles.filter((b) => b.outcome === 'loss').length
+    const neutral_count = bubbles.filter((b) => b.outcome === 'neutral').length
+
+    return c.json({
+      fiscal_year: fyYear,
+      fiscal_year_label: fyLabel,
+      // Không trả số tiền — chỉ cờ + mốc y=0
+      opex_line_y: 0,
+      has_dept_opex: deptOpex > 0,
+      projects: bubbles,
+      summary: { profit_count, loss_count, neutral_count, total: bubbles.length },
+    })
+  } catch (e: any) {
+    console.error('project-bubbles error:', e)
+    return c.json({ error: e.message || 'Không tải được biểu đồ bong bóng' }, 500)
+  }
+})
+
 // GET /api/analytics/financial-by-project-lifetime
 // Tài chính toàn vòng đời dự án (không lọc theo năm tài chính – lấy toàn bộ từ start_date đến end_date)
 app.get('/api/analytics/financial-by-project-lifetime', authMiddleware, adminOnly, async (c) => {
@@ -18619,7 +18766,9 @@ app.post('/api/leave-requests/:id/review', authMiddleware, adminOnly, async (c) 
   }
 })
 
-// DELETE /api/leave-requests/:id — xóa đơn (chỉ pending, chỉ chủ sở hữu hoặc admin)
+// DELETE /api/leave-requests/:id
+// - system_admin: xóa mọi trạng thái
+// - chủ đơn: chỉ xóa khi đang pending
 app.delete('/api/leave-requests/:id', authMiddleware, async (c) => {
   try {
     const db   = c.env.DB
@@ -18633,6 +18782,15 @@ app.delete('/api/leave-requests/:id', authMiddleware, async (c) => {
     if (!isAdmin && leave.status !== 'pending') return c.json({ error: 'Chỉ xóa được đơn đang chờ duyệt' }, 400)
 
     await db.prepare('DELETE FROM leave_requests WHERE id = ?').bind(id).run()
+
+    // Admin xóa đơn đã duyệt → cập nhật lại quota phép năm
+    if (leave.status === 'approved') {
+      try {
+        const year = Number(String(leave.start_date || '').slice(0, 4)) || new Date().getFullYear()
+        await recalcUsedDays(db, Number(leave.user_id), year)
+      } catch (_) { /* ignore quota recalc errors */ }
+    }
+
     return c.json({ success: true })
   } catch (e: any) {
     return c.json({ error: e.message }, 500)

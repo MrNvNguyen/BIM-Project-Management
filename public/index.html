@@ -7141,6 +7141,9 @@
           <button onclick="switchAnalyticsTab('cost-breakdown')" id="tab-cost-breakdown" class="analytics-tab flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-all">
             <i class="fas fa-tags"></i> Chi phí theo loại
           </button>
+          <button onclick="switchAnalyticsTab('bubbles')" id="tab-bubbles" class="analytics-tab admin-only flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-all" style="display:none">
+            <i class="fas fa-circle-notch"></i> Lời / Lỗ
+          </button>
         </div>
 
         <!-- Tab Content: Project Health -->
@@ -7176,6 +7179,11 @@
         <!-- Tab Content: Project Finance Dashboard -->
         <div id="analytics-project-finance" class="analytics-content hidden">
           <div id="analyticsProjectFinanceContent"><div class="text-center py-12 text-gray-400"><i class="fas fa-spinner fa-spin text-2xl mb-3"></i><p>Đang tải...</p></div></div>
+        </div>
+
+        <!-- Tab Content: Project Bubbles (qualitative P/L) -->
+        <div id="analytics-bubbles" class="analytics-content hidden">
+          <div id="analyticsBubblesContent"><div class="text-center py-12 text-gray-400"><i class="fas fa-spinner fa-spin text-2xl mb-3"></i><p>Đang tải...</p></div></div>
         </div>
 
         <!-- Tab Content: Cost Breakdown by Type -->
@@ -9625,7 +9633,7 @@
 </div>
 
 <!-- Zoom prevention + chart resize handler -->
-<script src="/static/app.js?v=20261214h"></script>
+<script src="/static/app.js?v=20260319a"></script>
 <script src="/static/design-hstk.js?v=20261008h"></script>
 <script>
   // Lazy-load executive dashboard chỉ khi vào trang PMO
@@ -10068,6 +10076,15 @@
     border: 1px solid transparent;
     white-space: nowrap;
     cursor: pointer;
+  }
+  .leave-action-btn.btn-review {
+    background: #ecfdf5; color: #047857; border-color: #a7f3d0;
+  }
+  .leave-action-btn.btn-edit {
+    background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe;
+  }
+  .leave-action-btn.btn-del {
+    background: #fef2f2; color: #b91c1c; border-color: #fecaca;
   }
   .leave-action-btn:hover {
     transform: translateY(-1px);

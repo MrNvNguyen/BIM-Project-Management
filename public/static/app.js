@@ -998,7 +998,7 @@ const _routeSections = {
   'project-dashboard': ['project', 'member', 'status'],
   costs: ['costs', 'revenues', 'analysis', 'duplicates', 'shared'],
   legal: ['info', 'stages', 'payments', 'cost-a', 'contacts', 'letters', 'minutes', 'docs'],
-  analytics: ['health', 'performance', 'tasks', 'team', 'timesheet', 'financial', 'project-finance', 'cost-breakdown'],
+  analytics: ['health', 'performance', 'tasks', 'team', 'timesheet', 'financial', 'project-finance', 'cost-breakdown', 'bubbles'],
   depreciation: ['monthly', 'assets', 'pending'],
   users: ['list', 'table', 'stats'],
 }
@@ -20130,6 +20130,7 @@ function switchAnalyticsTab(tab, force = false) {
   else if (tab === 'financial' && currentUser?.role === 'system_admin') renderFinancialTab(force)
   else if (tab === 'project-finance' && currentUser?.role === 'system_admin') renderProjectFinancialTab(force)
   else if (tab === 'cost-breakdown' && currentUser?.role === 'system_admin') initCostBreakdownTab(force)
+  else if (tab === 'bubbles' && currentUser?.role === 'system_admin') renderBubblesTab(force)
 }
 
 // ---- Helpers ----
@@ -28141,6 +28142,189 @@ function setCbMode(mode) {
   loadCostBreakdown()
 }
 
+// ================================================================
+// TAB: PROJECT BUBBLES — lời/lỗ tương đối (không hiện số tiền)
+// ================================================================
+let _bubblesCacheYear = null
+
+async function renderBubblesTab(force = false) {
+  const el = document.getElementById('analyticsBubblesContent')
+  if (!el) return
+  if (currentUser?.role !== 'system_admin') {
+    el.innerHTML = `<div class="text-center py-12 text-gray-400"><p>Chỉ System Admin xem được tab này.</p></div>`
+    return
+  }
+  const year = getAnalyticsYear()
+  if (!force && _bubblesCacheYear === year && el.dataset.ready === '1') return
+
+  el.innerHTML = `<div class="text-center py-12 text-gray-400"><i class="fas fa-spinner fa-spin text-2xl mb-3"></i><p>Đang tải biểu đồ lời/lỗ...</p></div>`
+  try {
+    const data = await api(`/analytics/project-bubbles?year=${year}`)
+    const projects = data.projects || []
+    const summary = data.summary || {}
+    const fyLabel = data.fiscal_year_label || `NTC ${year}`
+    const hasOpex = !!data.has_dept_opex
+
+    if (!projects.length) {
+      el.innerHTML = `<div class="text-center py-16 text-gray-400"><i class="fas fa-folder-open text-4xl mb-3"></i><p>Chưa có dự án</p></div>`
+      el.dataset.ready = '1'
+      _bubblesCacheYear = year
+      return
+    }
+
+    el.innerHTML = `
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div>
+          <h3 class="text-base font-semibold text-gray-800">Bản đồ lời / lỗ theo dự án</h3>
+          <p class="text-xs text-gray-500 mt-0.5">${fyLabel} · Chỉ số tương đối (không hiển thị số tiền)</p>
+        </div>
+        <div class="flex flex-wrap gap-2 text-xs">
+          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">● Lời: ${summary.profit_count || 0}</span>
+          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-semibold">● Lỗ: ${summary.loss_count || 0}</span>
+          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-50 text-slate-600 border border-slate-200 font-semibold">● Hòa vốn: ${summary.neutral_count || 0}</span>
+        </div>
+      </div>
+      <div class="card p-4 mb-4">
+        <div class="relative" style="height:420px">
+          <canvas id="chartProjectBubbles"></canvas>
+        </div>
+        <div class="flex flex-wrap items-center gap-4 mt-3 text-xs text-gray-500">
+          <span><i class="fas fa-arrows-alt-h mr-1"></i>Trục ngang: doanh thu tương đối (thấp → cao)</span>
+          <span><i class="fas fa-arrows-alt-v mr-1"></i>Trục dọc: lời (+) / lỗ (−)</span>
+          <span><i class="fas fa-circle mr-1"></i>Kích thước bong bóng: quy mô HĐ tương đối</span>
+          <span class="inline-flex items-center gap-1.5"><span style="display:inline-block;width:28px;height:0;border-top:2px dashed #64748b"></span> Mốc hòa vốn${hasOpex ? ' · tham chiếu chi phí vận hành phòng' : ''}</span>
+        </div>
+      </div>
+      <div class="card overflow-hidden">
+        <div class="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
+          <span class="text-sm font-semibold text-gray-700">Danh sách dự án (chỉ hướng lời/lỗ)</span>
+          <span class="text-xs text-gray-400">${projects.length} dự án</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm">
+            <thead><tr class="text-xs text-gray-500 uppercase tracking-wide bg-gray-50">
+              <th class="text-left px-4 py-2">Dự án</th>
+              <th class="text-center px-3 py-2">Kết quả</th>
+              <th class="text-center px-3 py-2">Quy mô</th>
+              <th class="text-center px-3 py-2">Doanh thu tương đối</th>
+            </tr></thead>
+            <tbody>
+              ${projects.slice().sort((a, b) => (b.y || 0) - (a.y || 0)).map((p) => {
+                const outcomeLabel = p.outcome === 'profit' ? 'Lời' : p.outcome === 'loss' ? 'Lỗ' : 'Hòa vốn'
+                const outcomeCls = p.outcome === 'profit' ? 'bg-emerald-50 text-emerald-700' : p.outcome === 'loss' ? 'bg-rose-50 text-rose-700' : 'bg-slate-100 text-slate-600'
+                const sizeLabel = p.size_band === 'large' ? 'Lớn' : p.size_band === 'medium' ? 'Trung bình' : 'Nhỏ'
+                const revBand = (p.x || 0) >= 66 ? 'Cao' : (p.x || 0) >= 33 ? 'Trung bình' : 'Thấp'
+                return `<tr class="border-t border-gray-50 hover:bg-gray-50/80">
+                  <td class="px-4 py-2.5"><div class="font-medium text-gray-800">${p.code || ''}</div><div class="text-xs text-gray-400 truncate max-w-[280px]">${p.name || ''}</div></td>
+                  <td class="px-3 py-2.5 text-center"><span class="inline-flex px-2 py-0.5 rounded-full text-xs font-semibold ${outcomeCls}">${outcomeLabel}</span></td>
+                  <td class="px-3 py-2.5 text-center text-xs text-gray-600">${sizeLabel}</td>
+                  <td class="px-3 py-2.5 text-center text-xs text-gray-600">${revBand}</td>
+                </tr>`
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>`
+
+    destroyAnalyticsChart('projectBubbles')
+    const canvas = document.getElementById('chartProjectBubbles')
+    const ctx = canvas?.getContext('2d')
+    if (ctx) {
+      const profitPts = projects.filter((p) => p.outcome === 'profit').map((p) => ({ x: p.x, y: p.y, r: p.r, label: p.code || p.name }))
+      const lossPts = projects.filter((p) => p.outcome === 'loss').map((p) => ({ x: p.x, y: p.y, r: p.r, label: p.code || p.name }))
+      const neuPts = projects.filter((p) => p.outcome === 'neutral').map((p) => ({ x: p.x, y: p.y, r: p.r, label: p.code || p.name }))
+
+      const opexLinePlugin = {
+        id: 'opexBreakEvenLine',
+        afterDraw(chart) {
+          const yScale = chart.scales.y
+          const xScale = chart.scales.x
+          if (!yScale || !xScale) return
+          const y = yScale.getPixelForValue(0)
+          const { ctx: c } = chart
+          c.save()
+          c.beginPath()
+          c.setLineDash([6, 4])
+          c.strokeStyle = '#64748b'
+          c.lineWidth = 1.5
+          c.moveTo(xScale.left, y)
+          c.lineTo(xScale.right, y)
+          c.stroke()
+          c.setLineDash([])
+          c.fillStyle = '#64748b'
+          c.font = '11px sans-serif'
+          c.fillText(hasOpex ? 'Mốc hòa vốn · CP vận hành phòng' : 'Mốc hòa vốn', xScale.left + 6, y - 6)
+          c.restore()
+        }
+      }
+
+      _analyticsCharts['projectBubbles'] = safeChart(ctx, {
+        type: 'bubble',
+        data: {
+          datasets: [
+            { label: 'Lời', data: profitPts, backgroundColor: 'rgba(16,185,129,0.55)', borderColor: '#059669', borderWidth: 1 },
+            { label: 'Lỗ', data: lossPts, backgroundColor: 'rgba(244,63,94,0.5)', borderColor: '#e11d48', borderWidth: 1 },
+            { label: 'Hòa vốn', data: neuPts, backgroundColor: 'rgba(100,116,139,0.45)', borderColor: '#64748b', borderWidth: 1 },
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { position: 'bottom', labels: { font: { size: 11 } } },
+            tooltip: {
+              callbacks: {
+                label(ctx) {
+                  const raw = ctx.raw || {}
+                  const outcome = ctx.dataset.label || ''
+                  return `${raw.label || ''} · ${outcome}`
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              min: -5, max: 105,
+              title: { display: true, text: 'Doanh thu tương đối →', font: { size: 11 } },
+              ticks: {
+                callback(v) {
+                  if (v <= 0) return 'Thấp'
+                  if (v >= 100) return 'Cao'
+                  if (v === 50) return 'TB'
+                  return ''
+                },
+                font: { size: 10 }
+              },
+              grid: { color: 'rgba(148,163,184,0.2)' }
+            },
+            y: {
+              min: -110, max: 110,
+              title: { display: true, text: '← Lỗ   |   Lời →', font: { size: 11 } },
+              ticks: {
+                callback(v) {
+                  if (v === 0) return 'Hòa vốn'
+                  if (v >= 100) return 'Lời'
+                  if (v <= -100) return 'Lỗ'
+                  return ''
+                },
+                font: { size: 10 }
+              },
+              grid: { color: 'rgba(148,163,184,0.2)' }
+            }
+          }
+        },
+        plugins: [opexLinePlugin]
+      })
+    }
+
+    el.dataset.ready = '1'
+    _bubblesCacheYear = year
+  } catch (e) {
+    el.dataset.ready = '0'
+    el.innerHTML = `<div class="text-center py-12 text-red-400"><i class="fas fa-exclamation-triangle text-2xl mb-3"></i><p>${e.message || e}</p></div>`
+  }
+}
+
 async function initCostBreakdownTab(force = false) {
   if (_cbInitialized && !force) { loadCostBreakdown(); return }
   _cbInitialized = true
@@ -29412,7 +29596,8 @@ function renderLeaveTable(data) {
     const isSelf    = myId && Number(r.user_id) === myId
     const isPending = r.status === 'pending'
     const canEdit   = isPending && (isSelf || isAdmin)
-    const canDel    = isPending && (isSelf || isAdmin)
+    // System admin được xóa mọi trạng thái; nhân viên chỉ xóa đơn chờ duyệt của mình
+    const canDel    = isAdmin || (isPending && isSelf)
     const canReview = isAdmin && isPending
 
     let actions = ''
@@ -29430,7 +29615,7 @@ function renderLeaveTable(data) {
         <i class="fas fa-pen"></i> Sửa</button>`
     }
     if (canDel) {
-      actions += `<button onclick="deleteLeaveRequest(${r.id})" title="Xóa đơn"
+      actions += `<button onclick="deleteLeaveRequest(${r.id})" title="${isAdmin ? 'Xóa đơn (System Admin)' : 'Xóa đơn'}"
         class="leave-action-btn btn-del">
         <i class="fas fa-trash"></i> Xóa</button>`
     }
@@ -29534,7 +29719,7 @@ function renderLeaveMobileCards(pageData, opts = {}) {
     const isSelf    = myId && Number(r.user_id) === myId
     const isPending = r.status === 'pending'
     const canEdit   = isPending && (isSelf || isAdmin)
-    const canDel    = isPending && (isSelf || isAdmin)
+    const canDel    = isAdmin || (isPending && isSelf)
     const canReview = isAdmin && isPending
     const empName = r.employee_name || r.employee_username || ''
     let actions = ''
@@ -29543,7 +29728,7 @@ function renderLeaveMobileCards(pageData, opts = {}) {
         <button onclick="quickRejectLeave(${r.id})" class="text-red-500 text-xs px-3 py-2"><i class="fas fa-times mr-1"></i>Từ chối</button>`
     }
     if (canEdit) actions += `<button onclick="openLeaveModal(${r.id})" class="btn-secondary text-xs px-3 py-2"><i class="fas fa-pen mr-1"></i>Sửa</button>`
-    if (canDel) actions += `<button onclick="deleteLeaveRequest(${r.id})" class="text-red-500 text-xs px-3 py-2"><i class="fas fa-trash"></i></button>`
+    if (canDel) actions += `<button onclick="deleteLeaveRequest(${r.id})" class="text-red-500 text-xs px-3 py-2" title="${isAdmin ? 'Xóa đơn (System Admin)' : 'Xóa đơn'}"><i class="fas fa-trash"></i></button>`
     return `<div class="mobile-list-card">
       <div class="mlc-title">${typeCfg.icon} ${typeCfg.label}${showEmployeeCol && empName ? ` · ${empName}` : ''}</div>
       <div class="mlc-meta">${formatDateVN(r.start_date)} → ${formatDateVN(r.end_date)} · ${r.total_days} ngày</div>
@@ -29926,13 +30111,20 @@ async function quickRejectLeave(id) {
 
 // ── Delete ────────────────────────────────────────────────────────────────────
 async function deleteLeaveRequest(id) {
-  if (!confirm('Xóa đơn xin nghỉ này?')) return
+  const cu = currentUser || JSON.parse(localStorage.getItem('bim_user') || 'null')
+  const isAdmin = cu?.role === 'system_admin'
+  const row = (_leaveData || []).find((r) => Number(r.id) === Number(id))
+  const who = row?.employee_name || row?.employee_username || ''
+  const msg = isAdmin
+    ? `System Admin: xóa đơn nghỉ${who ? ` của ${who}` : ''} (${row?.status === 'approved' ? 'đã duyệt' : row?.status === 'rejected' ? 'đã từ chối' : 'chờ duyệt'})?\nQuota phép năm sẽ được tính lại nếu đơn đã duyệt.`
+    : 'Xóa đơn xin nghỉ này?'
+  if (!confirm(msg)) return
   try {
     await api(`/leave-requests/${id}`, { method: 'DELETE' })
     toast('Đã xóa đơn xin nghỉ', 'success')
     loadLeaveRequests()
   } catch (e) {
-    toast('Lỗi: ' + (e.message || e), 'error')
+    toast('Lỗi: ' + (e.response?.data?.error || e.message || e), 'error')
   }
 }
 
