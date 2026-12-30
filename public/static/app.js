@@ -2605,13 +2605,17 @@ async function loadProjects(force = false) {
       allProjects.map(p => p.client).filter(c => c && c.trim())
     )].sort((a, b) => a.localeCompare(b, 'vi'))
     const clientItems = uniqueClients.map(c => ({ value: c, label: c }))
+    // Giữ chủ đầu tư đang lọc khi nạp lại (danh sách đã vẽ theo bộ lọc này ở trên)
+    const prevClient = _cbGetValue('projectClientCombobox')
     createCombobox('projectClientCombobox', {
       placeholder: '🏢 Tất cả chủ đầu tư',
       items: clientItems,
-      value: '',
+      value: uniqueClients.includes(prevClient) ? prevClient : '',
       fullWidth: true,
       onchange: () => filterProjects()
     })
+    // Chủ đầu tư đang lọc không còn (đổi tên/xóa) → bộ lọc đã về "tất cả", vẽ lại cho khớp
+    if (prevClient && !uniqueClients.includes(prevClient)) filterProjects()
 
   } catch (e) { toast('Lỗi tải dự án: ' + e.message, 'error') }
 }
