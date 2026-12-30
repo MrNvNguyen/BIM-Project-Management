@@ -18433,6 +18433,15 @@ function toggleAllocationPanel() {
 }
 
 async function openSharedCostModal(id = null) {
+  try {
+    await _openSharedCostModalInner(id)
+  } catch (e) {
+    console.error('openSharedCostModal error', e)
+    toast('Không mở được form chi phí chung: ' + (e?.message || e), 'error')
+  }
+}
+
+async function _openSharedCostModalInner(id = null) {
   // Cần GTHĐ đầy đủ để phân bổ theo % — không dùng cache slim (thiếu contract_value)
   await fetchProjectsCached(true)
 
@@ -18463,8 +18472,11 @@ async function openSharedCostModal(id = null) {
   const selAllBtn = $('scSelectAllBtn')
   if (selAllBtn) { selAllBtn.innerHTML = '<i class="fas fa-check-square"></i> Chọn tất cả'; selAllBtn._allSelected = false }
 
-  // Render project checkboxes — chỉ hiển thị dự án đang hoạt động (active)
-  const activeProjects = allProjects.filter(p => p.status === 'active')
+  // Render project checkboxes — dự án đang hoạt động (active); khi sửa thì thêm cả các dự án
+  // đã được phân bổ trong khoản này (kể cả đã hoàn thành) để lưu lại không làm mất phân bổ
+  const editingSc = id ? _sharedCosts.find(s => String(s.id) === String(id)) : null
+  const editingProjectIds = new Set((editingSc?.allocations || []).map(a => Number(a.project_id)))
+  const activeProjects = allProjects.filter(p => p.status === 'active' || editingProjectIds.has(Number(p.id)))
   $('scProjectList').innerHTML = activeProjects.map(p => `
     <label data-proj-id="${p.id}" data-proj-code="${p.code}" data-proj-name="${p.name}"
       class="flex items-center gap-2 p-2 hover:bg-white rounded cursor-pointer border border-transparent hover:border-gray-200 transition-colors">
@@ -18487,8 +18499,9 @@ async function openSharedCostModal(id = null) {
   if (id) {
     // Edit mode
     $('sharedCostModalTitle').textContent = 'Chỉnh sửa chi phí chung'
-    const sc = _sharedCosts.find(s => s.id === id)
-    if (sc) {
+    const sc = editingSc
+    if (!sc) throw new Error('Không tìm thấy khoản chi phí, vui lòng tải lại trang')
+    {
       $('sharedCostId').value = sc.id
       $('scDescription').value = sc.description
       // Populate dropdown trước, rồi set giá trị đã lưu
@@ -18504,15 +18517,17 @@ async function openSharedCostModal(id = null) {
       $('scAllocationBasis').value = sc.allocation_basis || 'contract_value'
 
       // Pre-check allocated projects
-      const allocatedIds = (sc.allocations || []).map(a => a.project_id)
+      const allocatedIds = (sc.allocations || []).map(a => Number(a.project_id))
       const manualPcts = {}
-      ;(sc.allocations || []).forEach(a => { manualPcts[a.project_id] = a.allocation_pct })
+      ;(sc.allocations || []).forEach(a => { manualPcts[Number(a.project_id)] = a.allocation_pct })
 
       document.querySelectorAll('.scProjectCheck').forEach(chk => {
         if (allocatedIds.includes(parseInt(chk.value))) {
           chk.checked = true
           const manualInput = chk.closest('label').querySelector('.scManualPct')
-          if (manualInput) manualInput.value = (manualPcts[parseInt(chk.value)] || '').toFixed(1)
+          // % có thể là 0 hoặc null (dự án chưa có GTHĐ) — không được gọi toFixed trên chuỗi rỗng
+          const pct = Number(manualPcts[parseInt(chk.value)])
+          if (manualInput) manualInput.value = Number.isFinite(pct) ? pct.toFixed(1) : ''
         }
       })
 
