@@ -18817,7 +18817,7 @@ function switchAnalyticsTab(tab, force = false) {
 function fmtM(n) {
   const v = Math.round(n || 0)
   if (Math.abs(v) >= 1e9) return (v / 1e9).toFixed(1) + ' tỷ'
-  if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(1) + ' triệu'
+  if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(1) + ' Tr'
   if (Math.abs(v) >= 1e3) return (v / 1e3).toFixed(0) + ' K'
   return new Intl.NumberFormat('vi-VN').format(v)
 }
