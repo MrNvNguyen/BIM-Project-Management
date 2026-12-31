@@ -20,6 +20,7 @@ import {
   dayAfter,
   enrichPaymentMetrics,
   enrichRevenueRow,
+  normalizeDeptSharePct,
   filterMlcMonths,
   monthDateRange,
   sumPendingBookedFromPayments,
@@ -603,5 +604,29 @@ describe('labor allocation (Wave 1a parity)', () => {
   it('dayAfter converts inclusive NTC end to half-open exclusive', () => {
     expect(dayAfter('2027-01-31')).toBe('2027-02-01')
     expect(dayAfter('2026-12-31')).toBe('2027-01-01')
+  })
+})
+
+describe('normalizeDeptSharePct', () => {
+  it('trả null khi chưa nhập hoặc không hợp lệ', () => {
+    expect(normalizeDeptSharePct(null)).toBeNull()
+    expect(normalizeDeptSharePct(undefined)).toBeNull()
+    expect(normalizeDeptSharePct('')).toBeNull()
+    expect(normalizeDeptSharePct('abc')).toBeNull()
+  })
+  it('giữ giá trị hợp lệ và chặn trong 0–100', () => {
+    expect(normalizeDeptSharePct(80)).toBe(80)
+    expect(normalizeDeptSharePct('72.5')).toBe(72.5)
+    expect(normalizeDeptSharePct(0)).toBe(0)
+    expect(normalizeDeptSharePct(150)).toBe(100)
+    expect(normalizeDeptSharePct(-5)).toBe(0)
+  })
+  it('không làm thay đổi doanh thu NS khi dòng có dept_share_pct', () => {
+    const base = { amount: 0, paid_amount_original: 110, paid_amount: 110, vat_pct: 10, fee_pct: 60, payment_status: 'paid' }
+    const a = enrichRevenueRow(base)
+    const b = enrichRevenueRow({ ...base, dept_share_pct: 80 } as any)
+    expect(b.booked_revenue).toBe(a.booked_revenue)
+    expect(b.amount_before_vat).toBe(a.amount_before_vat)
+    expect((b as any).dept_share_pct).toBe(80)
   })
 })

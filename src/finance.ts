@@ -897,3 +897,14 @@ export async function resolveAssigneeNames(db: D1Database, idsJson: string | nul
   const nameById = new Map((rows.results as { id: number; full_name: string }[]).map(u => [u.id, u.full_name]))
   return ids.map(id => nameById.get(id) || `#${id}`).join(', ')
 }
+
+/**
+ * % doanh thu nghiệm thu về phòng (0–100). Trả null khi chưa nhập hoặc không hợp lệ.
+ * Chỉ dùng để hiển thị — không tham gia tính ngân sách, doanh thu NS hay lợi nhuận.
+ */
+export function normalizeDeptSharePct(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null
+  const n = typeof raw === 'number' ? raw : parseFloat(String(raw))
+  if (!Number.isFinite(n)) return null
+  return Math.min(100, Math.max(0, n))
+}
