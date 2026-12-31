@@ -20967,7 +20967,11 @@ async function exportFinDetailExcel() {
       tset(pk, { formula: `IFERROR(${tref(k)}/${tref(tBaseKey)},"")`, result: tBase > 0 ? tVal[k] / tBase : '' })
     })
     tset('margin', { formula: `IFERROR(${tref('pf')}/${tref('rc')},"")`, result: tVal.rc > 0 ? tVal.pf / tVal.rc : '' })
-    tset('prog', { formula: `${tref('rcP')}`, result: tBase > 0 ? tVal.rc / tBase : '' })
+    // Tiến độ tổng: lấy đúng số hệ thống (theo NS, không có NS thì theo HĐ); chỉ gắn công thức khi khớp
+    const tProg = Number(tVal.pb > 0 ? totals.budget_progress : totals.contract_progress) || 0
+    tset('prog', tBaseKey !== 'rc' && tBase > 0 && Math.abs(tVal.rc / tBase * 100 - tProg) <= 0.11
+      ? { formula: `${tref('rcP')}`, result: tVal.rc / tBase }
+      : (tProg ? tProg / 100 : null))
     const thick = { style: 'medium', color: { argb: GREEN } }
     cols.forEach((c, i) => {
       const cell = trow.getCell(i + 1)
