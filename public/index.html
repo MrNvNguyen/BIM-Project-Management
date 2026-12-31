@@ -285,6 +285,10 @@
     .badge-high { background: #fef3c7; color: #92400e; }
     .badge-urgent { background: #fee2e2; color: #991b1b; }
     .badge-active { background: #dcfce7; color: #15803d; }
+    select.proj-status-quick { cursor: pointer; outline: none; font-weight: 600; padding-right: 4px; }
+    select.proj-status-quick:hover { filter: brightness(1.08); }
+    select.proj-status-quick option { background: #fff; color: #111827; }
+    html[data-theme="dark"] select.proj-status-quick option { background: #1f2937; color: #e5e7eb; }
     .badge-planning { background: #dbeafe; color: #1d4ed8; }
     .badge-on_hold { background: #fef3c7; color: #92400e; }
     .task-status-btn { background: none; border: 0; padding: 0; cursor: pointer; border-radius: 999px; }
@@ -9666,7 +9670,7 @@
 </div>
 
 <!-- Zoom prevention + chart resize handler -->
-<script src="/static/app.js?v=20261231e"></script>
+<script src="/static/app.js?v=20261231f"></script>
 <script src="/static/modules/assets.js?v=20261230a"></script>
 <script src="/static/design-hstk.js?v=20261008h"></script>
 <script>
