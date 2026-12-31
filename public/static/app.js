@@ -3877,6 +3877,45 @@ async function openAdjacentProject(dir) {
   try { await openProjectDetail(target.id) } finally { _projectNavBusy = false }
 }
 
+const PROJECT_STATUS_OPTIONS = [
+  ['planning', '◷ Lập kế hoạch'], ['active', '● Hoạt động'], ['on_hold', '⏸ Tạm dừng'], ['completed', '✓ Hoàn thành'],
+]
+
+// Trạng thái dự án ở tiêu đề trang chi tiết: người có quyền sửa đổi nhanh ngay tại đây, không cần mở form Sửa
+function renderProjectStatusQuick(project, canEdit) {
+  if (!canEdit) return getStatusBadge(project.status)
+  const cur = String(project.status || 'planning')
+  const opts = PROJECT_STATUS_OPTIONS.slice()
+  if (!opts.some(o => o[0] === cur)) opts.push([cur, cur === 'cancelled' ? '✕ Đã hủy' : cur])
+  const esc = (v) => String(v).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))
+  return `<select class="badge badge-${esc(cur)} proj-status-quick" title="Đổi trạng thái dự án" data-prev="${esc(cur)}" onchange="quickUpdateProjectStatus(${Number(project.id)}, this)">${
+    opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(l)}</option>`).join('')
+  }</select>`
+}
+
+async function quickUpdateProjectStatus(id, sel) {
+  const prev = sel.dataset.prev
+  const next = sel.value
+  if (next === prev) return
+  sel.disabled = true
+  try {
+    await api(`/projects/${id}`, { method: 'put', data: { status: next } })
+    sel.dataset.prev = next
+    sel.className = `badge badge-${next} proj-status-quick`
+    toast('Đã cập nhật trạng thái dự án')
+    _projectsCacheAt = 0
+    _projectsCacheKind = ''
+    await fetchProjectsCached(true)
+    await loadProjects()
+    if ($('page-project-detail')?.classList.contains('active')) openProjectDetail(id)
+  } catch (e) {
+    sel.value = prev
+    toast('Lỗi: ' + (e.response?.data?.error || e.message), 'error')
+  } finally {
+    sel.disabled = false
+  }
+}
+
 async function openProjectDetail(id, openChatTab = false) {
   try {
     const listPromise = allProjects?.length ? null : fetchProjectsCached(false, 'slim').catch(() => [])
@@ -3902,7 +3941,6 @@ async function openProjectDetail(id, openChatTab = false) {
 
     $('projectDetailName').textContent = project.name
     $('projectDetailCode').textContent = `${project.code} • ${getProjectTypeName(project.project_type)}`
-    $('projectDetailStatus').innerHTML = getStatusBadge(project.status)
 
     // Kiểm tra project-level role của user hiện tại trong dự án này
     const myMember = project.members?.find(m => m.user_id === currentUser.id)
@@ -3924,6 +3962,7 @@ async function openProjectDetail(id, openChatTab = false) {
     // Project Leader không được sửa thông tin dự án, chỉ system_admin và project_admin
     const canEdit = ['system_admin', 'project_admin'].includes(effectiveRole)
     const canDelete = currentUser.role === 'system_admin'
+    $('projectDetailStatus').innerHTML = renderProjectStatusQuick(project, canEdit)
     const canManageMembers = ['system_admin', 'project_admin'].includes(currentUser.role) ||
       ['project_admin', 'project_leader'].includes(myProjectRole)
     const canManageModels = canManageMembers
