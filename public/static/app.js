@@ -18973,6 +18973,12 @@ function switchAnalyticsTab(tab, force = false) {
 }
 
 // ---- Helpers ----
+// Luôn hiển thị theo triệu (Tr), kể cả giá trị từ 1 tỷ trở lên — để các dòng trong cùng cột so sánh được
+function fmtTr(n) {
+  const v = Math.round(n || 0)
+  return (v / 1e6).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' Tr'
+}
+
 function fmtM(n) {
   const v = Math.round(n || 0)
   if (Math.abs(v) >= 1e9) return (v / 1e9).toFixed(1) + ' tỷ'
@@ -27503,7 +27509,7 @@ function renderCostBreakdown(el, data) {
                   ${hasShared ? '<span class="ml-1 text-xs text-yellow-600" title="Đã gộp chi phí chung"><i class="fas fa-share-alt"></i></span>' : ''}
                 </td>
                 <td class="py-2 pr-4 text-right text-gray-600">${t.entry_count}</td>
-                <td class="py-2 pr-4 text-right font-semibold">${fmtM(t.total_amount)}</td>
+                <td class="py-2 pr-4 text-right font-semibold">${fmtTr(t.total_amount)}</td>
                 <td class="py-2 pr-4 text-right text-blue-700 font-bold">${pctVal.toFixed(1)}%</td>
                 ${total_contract_value > 0 ? `<td class="py-2 pr-4 text-right font-bold ${pctGthd !== null && pctGthd > 30 ? 'text-red-600' : pctGthd !== null && pctGthd > 20 ? 'text-orange-600' : 'text-indigo-600'}">${pctGthd !== null ? pctGthd.toFixed(1)+'%' : '—'}</td>` : ''}
                 <td class="py-2" style="min-width:120px">
@@ -27516,7 +27522,7 @@ function renderCostBreakdown(el, data) {
             <tr class="font-bold border-t-2 bg-blue-50">
               <td class="py-2 pr-4">Tổng cộng</td>
               <td class="py-2 pr-4 text-right"></td>
-              <td class="py-2 pr-4 text-right text-blue-700">${fmtM(grandTotalAll)}</td>
+              <td class="py-2 pr-4 text-right text-blue-700">${fmtTr(grandTotalAll)}</td>
               <td class="py-2 pr-4 text-right">100%</td>
               ${total_contract_value > 0 ? `<td class="py-2 pr-4 text-right font-bold ${grandTotalAll/total_contract_value*100 > 100 ? 'text-red-600' : grandTotalAll/total_contract_value*100 > 80 ? 'text-orange-600' : 'text-indigo-600'}">${(grandTotalAll/total_contract_value*100).toFixed(1)}%</td>` : ''}
               <td></td>
