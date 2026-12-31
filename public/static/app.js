@@ -20640,145 +20640,250 @@ let _projFinData = null
 // ── Xuất Excel bảng chi tiết tài chính từng dự án ────────────────
 async function exportFinDetailExcel() {
   try {
-  await ensureXlsxReady()
-  const XS = getXLSXForWrite()
-  if (!XS) {
-    toast('Thư viện Excel chưa sẵn sàng, vui lòng thử lại', 'error'); return
-  }
+    await ensureExcelJsLoaded()
+    if (!window.ExcelJS) { toast('Thư viện Excel chưa sẵn sàng, vui lòng thử lại', 'error'); return }
 
-  const table = document.getElementById('finDetailTable')
-  if (!table) { toast('Không tìm thấy bảng dữ liệu', 'error'); return }
+    const isLifetime = document.querySelector('#analyticsProjectFinanceContent h3')
+      ?.textContent?.includes('Toàn vòng đời') || false
+    const titleEl = document.querySelector('#analyticsProjectFinanceContent .card h3')
+    const title   = titleEl?.textContent?.trim().replace(/^\s*\S+\s*/, '') || 'Chi tiết tài chính'
 
-  const isLifetime = document.querySelector('#analyticsProjectFinanceContent h3')
-    ?.textContent?.includes('Toàn vòng đời') || false
+    const rawData   = window._projFinRaw || {}
+    const projects  = rawData.projects || []
+    const totals    = rawData.totals   || {}
+    const fyLabel   = rawData.fiscal_year_label || ''
+    const statusLbl = { active:'Đang chạy', planning:'Kế hoạch', on_hold:'Tạm dừng', completed:'Hoàn thành', cancelled:'Đã hủy' }
+    if (!projects.length) { toast('Không có dữ liệu để xuất', 'warning'); return }
 
-  const titleEl = document.querySelector('#analyticsProjectFinanceContent .card h3')
-  const title   = titleEl?.textContent?.trim().replace(/^\s*\S+\s*/, '') || 'Chi tiết tài chính'
+    const hasNganSach = projects.some((p) => p.project_budget > 0)
+    const pctLabel = hasNganSach ? '% NS' : '% GTHĐ'
 
-  // ── Lấy dữ liệu đã render (phải khai báo trước khi dùng) ──
-  const rawData    = window._projFinRaw || {}
-  const projects   = rawData.projects || []
-  const totals     = rawData.totals   || {}
-  const fyLabel    = rawData.fiscal_year_label || ''
-  const statusLbl  = { active:'Đang chạy', planning:'Kế hoạch', on_hold:'Tạm dừng', completed:'Hoàn thành', cancelled:'Đã hủy' }
-  if (!projects.length) { toast('Không có dữ liệu để xuất', 'warning'); return }
+    // Sắp xếp giống giao diện
+    const sorted = [...projects].sort((a, b) => {
+      const scoreA = (a.revenue_total > 0 ? 2 : 0) + (a.total_cost > 0 ? 1 : 0)
+      const scoreB = (b.revenue_total > 0 ? 2 : 0) + (b.total_cost > 0 ? 1 : 0)
+      if (scoreB !== scoreA) return scoreB - scoreA
+      return b.revenue_collected - a.revenue_collected
+    })
 
-  const wb = XS.utils.book_new()
+    // ── Định nghĩa cột: k = khóa, h = tiêu đề, w = độ rộng, t = kiểu ──
+    const cols = [
+      { k: 'stt',    h: 'STT',        w: 6,  t: 'center' },
+      { k: 'name',   h: 'Dự án',      w: 46, t: 'text' },
+      { k: 'code',   h: 'Mã dự án',   w: 20, t: 'text' },
+      { k: 'status', h: 'Trạng thái', w: 13, t: 'center' },
+      ...(isLifetime ? [{ k: 'time', h: 'Thời gian', w: 19, t: 'center' }] : []),
+      { k: 'cv',   h: 'Giá trị HĐ', w: 17, t: 'money' },
+      { k: 'ro',   h: 'Đã thu HĐ',  w: 17, t: 'money' },
+      { k: 'debt', h: 'Công nợ',    w: 17, t: 'money' },
+      ...(hasNganSach ? [
+        { k: 'pb',  h: 'Ngân sách', w: 17, t: 'money' },
+        { k: 'fee', h: '% phí QL',  w: 9,  t: 'pct0' },
+      ] : []),
+      { k: 'rc',  h: 'DT đã thu',    w: 17, t: 'money' },
+      { k: 'rcP', h: pctLabel,       w: 9,  t: 'pct' },
+      { k: 'dc',  h: 'CP trực tiếp', w: 16, t: 'money' },
+      { k: 'dcP', h: pctLabel,       w: 9,  t: 'pct' },
+      { k: 'lc',  h: 'CP lương',     w: 16, t: 'money' },
+      { k: 'lcP', h: pctLabel,       w: 9,  t: 'pct' },
+      { k: 'sc',  h: 'CP chung',     w: 16, t: 'money' },
+      { k: 'scP', h: pctLabel,       w: 9,  t: 'pct' },
+      { k: 'tc',  h: 'Tổng CP',      w: 17, t: 'money' },
+      { k: 'tcP', h: pctLabel,       w: 9,  t: 'pct' },
+      { k: 'pf',     h: 'Lợi nhuận', w: 17, t: 'money' },
+      { k: 'margin', h: 'Biên LN',   w: 10, t: 'pct' },
+      { k: 'prog',   h: 'Tiến độ',   w: 10, t: 'pct' },
+    ]
+    const nCols = cols.length
+    const ci = {}
+    cols.forEach((c, i) => { ci[c.k] = i + 1 })
 
-  // Kiểm tra có ngân sách không
-  const hasNganSach = projects.some((p) => p.project_budget > 0)
+    const wb = new ExcelJS.Workbook()
+    wb.created = new Date()
+    const ws = wb.addWorksheet('Tài chính dự án', {
+      views: [{ state: 'frozen', xSplit: 3, ySplit: 4, showGridLines: false }],
+      pageSetup: { orientation: 'landscape', paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 0,
+        margins: { left: 0.3, right: 0.3, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 } },
+    })
+    ws.pageSetup.printTitlesRow = '4:4'
+    ws.headerFooter = { oddFooter: '&CTrang &P / &N' }
+    cols.forEach((c, i) => { ws.getColumn(i + 1).width = c.w })
+    const L = {}
+    cols.forEach((c, i) => { L[c.k] = ws.getColumn(i + 1).letter })
 
-  // ── Header rows ──
-  const headers1 = isLifetime
-    ? ['Dự án', 'Mã', 'Trạng thái', 'Thời gian', 'GTHĐ', 'Đã thu HĐ', 'Công nợ', ...(hasNganSach ? ['Ngân sách', '% phí QL'] : []), 'DT đã thu', '% GTHĐ', 'CP trực tiếp', '% GTHĐ', 'CP lương', '% GTHĐ', 'CP chung', '% GTHĐ', 'Tổng CP', '% GTHĐ', 'Lợi nhuận', 'Biên LN (%)', 'Tiến độ (%)']
-    : ['Dự án', 'Mã', 'Trạng thái', 'GTHĐ', 'Đã thu HĐ', 'Công nợ', ...(hasNganSach ? ['Ngân sách', '% phí QL'] : []), 'DT đã thu', '% GTHĐ', 'CP trực tiếp', '% GTHĐ', 'CP lương', '% GTHĐ', 'CP chung', '% GTHĐ', 'Tổng CP', '% GTHĐ', 'Lợi nhuận', 'Biên LN (%)', 'Tiến độ (%)']
-
-
-  // Sort same as UI
-  const sorted = [...projects].sort((a, b) => {
-    const scoreA = (a.revenue_total > 0 ? 2 : 0) + (a.total_cost > 0 ? 1 : 0)
-    const scoreB = (b.revenue_total > 0 ? 2 : 0) + (b.total_cost > 0 ? 1 : 0)
-    if (scoreB !== scoreA) return scoreB - scoreA
-    return b.revenue_collected - a.revenue_collected
-  })
-
-  const aoa = []
-  // Title row
-  aoa.push([`Chi tiết tài chính từng dự án — ${fyLabel || title}`])
-  aoa.push([]) // blank
-  aoa.push(headers1)
-
-  sorted.forEach(p => {
-    const cv  = p.contract_value    || 0
-    const pb  = p.project_budget    || 0
-    const fee = p.management_fee_pct || 0
-    const rc  = p.revenue_collected || 0
-    const ro  = p.revenue_collected_original || rc
-    const debt = Math.max(0, cv - ro)
-    const dc  = p.direct_cost       || 0
-    const lc  = p.labor_cost        || 0
-    const sc  = p.shared_cost       || 0
-    const tc  = p.total_cost        || 0
-    const pf  = p.profit            || 0
-    const base = pb > 0 ? pb : (cv > 0 ? cv : rc)
-    const pctOf = (v) => base > 0 ? Math.round(v / base * 1000) / 10 : ''
-    const prog  = pb > 0 ? (p.budget_progress || 0) : (p.contract_progress || 0)
-    const timespan = (p.start_date || p.end_date)
-      ? `${(p.start_date||'?').substring(0,7)} → ${(p.end_date||'?').substring(0,7)}`
-      : ''
-
-    if (isLifetime) {
-      aoa.push([
-        p.name, p.code, statusLbl[p.status]||p.status, timespan,
-        cv||'', ro||'', debt||'', ...(hasNganSach ? [pb||'', fee||''] : []),
-        rc||'', pctOf(rc),
-        dc||'', pctOf(dc), lc||'', pctOf(lc), sc||'', pctOf(sc),
-        tc||'', pctOf(tc), pf, p.margin||'', prog||''
-      ])
-    } else {
-      aoa.push([
-        p.name, p.code, statusLbl[p.status]||p.status,
-        cv||'', ro||'', debt||'', ...(hasNganSach ? [pb||'', fee||''] : []),
-        rc||'', pctOf(rc),
-        dc||'', pctOf(dc), lc||'', pctOf(lc), sc||'', pctOf(sc),
-        tc||'', pctOf(tc), pf, p.margin||'', prog||''
-      ])
+    const FONT = 'Arial'
+    const GREEN = 'FF00A651'
+    const FMT = {
+      money: '#,##0;[Red]-#,##0;',
+      pct:   '0.0%;[Red]-0.0%;',
+      pct0:  '0%;;',
     }
-  })
+    const line = { style: 'thin', color: { argb: 'FFD9D9D9' } }
+    const border = { top: line, left: line, bottom: line, right: line }
 
-  // Totals row
-  const tbase = (totals.project_budget||0) > 0 ? totals.project_budget
-    : ((totals.contract_value||0) > 0 ? totals.contract_value : (totals.revenue_collected||0))
-  const tpctOf = (v) => tbase > 0 ? Math.round((v||0) / tbase * 1000) / 10 : ''
-  const tprog  = (totals.project_budget||0) > 0 ? (totals.budget_progress||0) : (totals.contract_progress||0)
-  const tRo   = totals.revenue_collected_original || totals.revenue_collected || 0
-  const tDebt = Math.max(0, (totals.contract_value||0) - tRo)
-  if (isLifetime) {
-    aoa.push([
-      'TỔNG CỘNG', '', '', '',
-      totals.contract_value||0, tRo, tDebt, ...(hasNganSach ? [totals.project_budget||0, ''] : []),
-      totals.revenue_collected||0, tpctOf(totals.revenue_collected),
-      totals.direct_cost||0, tpctOf(totals.direct_cost),
-      totals.labor_cost||0,  tpctOf(totals.labor_cost),
-      totals.shared_cost||0, tpctOf(totals.shared_cost),
-      totals.total_cost||0,  tpctOf(totals.total_cost),
-      totals.profit||0, totals.margin||'', tprog
-    ])
-  } else {
-    aoa.push([
-      'TỔNG CỘNG', '', '',
-      totals.contract_value||0, tRo, tDebt, ...(hasNganSach ? [totals.project_budget||0, ''] : []),
-      totals.revenue_collected||0, tpctOf(totals.revenue_collected),
-      totals.direct_cost||0, tpctOf(totals.direct_cost),
-      totals.labor_cost||0,  tpctOf(totals.labor_cost),
-      totals.shared_cost||0, tpctOf(totals.shared_cost),
-      totals.total_cost||0,  tpctOf(totals.total_cost),
-      totals.profit||0, totals.margin||'', tprog
-    ])
-  }
+    // ── Tiêu đề ──
+    const HEAD = 4
+    const FIRST = HEAD + 1
+    const LAST = FIRST + sorted.length - 1
+    const TOTAL = LAST + 1
 
-  const ws = XS.utils.aoa_to_sheet(aoa)
+    ws.mergeCells(1, 1, 1, nCols)
+    const c1 = ws.getCell(1, 1)
+    c1.value = `CHI TIẾT TÀI CHÍNH TỪNG DỰ ÁN — ${fyLabel || title}`
+    c1.font = { name: FONT, size: 14, bold: true, color: { argb: 'FF1F2937' } }
+    c1.alignment = { vertical: 'middle', horizontal: 'left' }
+    ws.getRow(1).height = 26
 
-  // Column widths
-  const colWidths = isLifetime
-    ? [40, 10, 12, 20, 14, ...(hasNganSach ? [14, 8] : []), 14, 8, 14, 8, 14, 8, 14, 8, 14, 8, 14, 8, 14, 10, 10]
-    : [40, 10, 12, 14, ...(hasNganSach ? [14, 8] : []), 14, 8, 14, 8, 14, 8, 14, 8, 14, 8, 14, 8, 14, 10, 10]
-  ws['!cols'] = colWidths.map(w => ({ wch: w }))
+    ws.mergeCells(2, 1, 2, nCols)
+    const c2 = ws.getCell(2, 1)
+    const now = new Date()
+    const pad = (n) => String(n).padStart(2, '0')
+    c2.value = `Đơn vị tính: VNĐ  •  Số dự án: ${sorted.length}  •  Ngày xuất: ${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()}`
+    c2.font = { name: FONT, size: 9, italic: true, color: { argb: 'FF6B7280' } }
+    c2.alignment = { vertical: 'middle', horizontal: 'left' }
+    ws.getRow(3).height = 6
 
-  // Merge title across all cols
-  const totalCols = headers1.length
-  ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: totalCols - 1 } }]
+    // ── Dòng tiêu đề cột ──
+    const hdr = ws.getRow(HEAD)
+    hdr.height = 32
+    cols.forEach((c, i) => {
+      const cell = hdr.getCell(i + 1)
+      cell.value = c.h
+      cell.font = { name: FONT, size: 10, bold: true, color: { argb: 'FFFFFFFF' } }
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GREEN } }
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true }
+      cell.border = border
+    })
 
-  // Row heights
-  ws['!rows'] = [{ hpt: 22 }, { hpt: 4 }, { hpt: 32 }]
+    // ── Dữ liệu ──
+    const near = (a, b) => Math.abs((a || 0) - (b || 0)) <= Math.max(2, Math.abs(b || 0) * 1e-9)
+    const num = (v) => (v ? v : null)
+    const sums = { cv: 0, ro: 0, pb: 0, rc: 0, dc: 0, lc: 0, sc: 0, tc: 0, pf: 0 }
 
-  XS.utils.book_append_sheet(wb, ws, 'Tài chính dự án')
+    sorted.forEach((p, idx) => {
+      const r = FIRST + idx
+      const row = ws.getRow(r)
+      const ref = (k) => `${L[k]}${r}`
+      const set = (k, v) => { if (ci[k]) row.getCell(ci[k]).value = v }
 
-  // Tên file
-  const safeLabel = (fyLabel || title).replace(/[/\\?*[\]]/g, '-').substring(0, 40)
-  const fname = `TaiChinh_DuAn_${safeLabel}_${new Date().toISOString().slice(0,10)}.xlsx`
-  XS.writeFile(wb, fname)
-  toast('Xuất Excel thành công!', 'success')
+      const cv  = p.contract_value    || 0
+      const pb  = p.project_budget    || 0
+      const fee = p.management_fee_pct || 0
+      const rc  = p.revenue_collected || 0
+      const ro  = p.revenue_collected_original || rc
+      const dc  = p.direct_cost       || 0
+      const lc  = p.labor_cost        || 0
+      const sc  = p.shared_cost       || 0
+      const tc  = p.total_cost        || 0
+      const pf  = p.profit            || 0
+      const baseKey = pb > 0 ? 'pb' : (cv > 0 ? 'cv' : 'rc')
+      const base = pb > 0 ? pb : (cv > 0 ? cv : rc)
+      const prog = pb > 0 ? (p.budget_progress || 0) : (p.contract_progress || 0)
+      sums.cv += cv; sums.ro += ro; sums.pb += pb; sums.rc += rc
+      sums.dc += dc; sums.lc += lc; sums.sc += sc; sums.tc += tc; sums.pf += pf
+
+      set('stt', idx + 1)
+      set('name', p.name)
+      set('code', p.code)
+      set('status', statusLbl[p.status] || p.status)
+      set('time', (p.start_date || p.end_date)
+        ? `${(p.start_date || '?').substring(0, 7)} → ${(p.end_date || '?').substring(0, 7)}` : null)
+      set('cv', num(cv)); set('ro', num(ro))
+      set('debt', { formula: `MAX(0,${ref('cv')}-${ref('ro')})`, result: Math.max(0, cv - ro) })
+      set('pb', num(pb)); set('fee', fee ? fee / 100 : null)
+      set('rc', num(rc)); set('dc', num(dc)); set('lc', num(lc)); set('sc', num(sc))
+      // Công thức chỉ dùng khi khớp số liệu hệ thống; lệch thì ghi giá trị gốc
+      set('tc', near(dc + lc + sc, tc)
+        ? { formula: `${ref('dc')}+${ref('lc')}+${ref('sc')}`, result: tc } : num(tc))
+      set('pf', near(rc - tc, pf) ? { formula: `${ref('rc')}-${ref('tc')}`, result: pf } : pf)
+      ;[['rcP', 'rc', rc], ['dcP', 'dc', dc], ['lcP', 'lc', lc], ['scP', 'sc', sc], ['tcP', 'tc', tc]].forEach(([pk, k, v]) => {
+        set(pk, base > 0 ? { formula: `${ref(k)}/${ref(baseKey)}`, result: v / base } : null)
+      })
+      const margin = Number(p.margin) || 0
+      set('margin', rc > 0 && Math.abs(pf / rc * 100 - margin) <= 0.11
+        ? { formula: `IFERROR(${ref('pf')}/${ref('rc')},"")`, result: pf / rc }
+        : (margin ? margin / 100 : null))
+      set('prog', baseKey !== 'rc' && base > 0 && Math.abs(rc / base * 100 - prog) <= 0.11
+        ? { formula: `${ref('rcP')}`, result: rc / base }
+        : (prog ? prog / 100 : null))
+
+      const zebra = idx % 2 === 1
+      cols.forEach((c, i) => {
+        const cell = row.getCell(i + 1)
+        cell.font = { name: FONT, size: 10, bold: c.k === 'pf' }
+        cell.border = border
+        if (zebra) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF7FAF8' } }
+        if (FMT[c.t]) { cell.numFmt = FMT[c.t]; cell.alignment = { vertical: 'middle', horizontal: 'right' } }
+        else cell.alignment = { vertical: 'middle', horizontal: c.t === 'center' ? 'center' : 'left', wrapText: c.k === 'name' }
+      })
+    })
+
+    // ── Dòng tổng cộng (SUBTOTAL: tự tính lại khi lọc) ──
+    const trow = ws.getRow(TOTAL)
+    trow.height = 24
+    const tref = (k) => `${L[k]}${TOTAL}`
+    const tset = (k, v) => { if (ci[k]) trow.getCell(ci[k]).value = v }
+    const subtotal = (k) => `SUBTOTAL(109,${L[k]}${FIRST}:${L[k]}${LAST})`
+    const tVal = {
+      cv: totals.contract_value || 0,
+      ro: totals.revenue_collected_original || totals.revenue_collected || 0,
+      pb: totals.project_budget || 0,
+      rc: totals.revenue_collected || 0,
+      dc: totals.direct_cost || 0, lc: totals.labor_cost || 0, sc: totals.shared_cost || 0,
+      tc: totals.total_cost || 0, pf: totals.profit || 0,
+    }
+    ws.mergeCells(TOTAL, 1, TOTAL, ci.cv - 1)
+    trow.getCell(1).value = 'TỔNG CỘNG'
+    Object.keys(tVal).forEach((k) => {
+      tset(k, near(sums[k], tVal[k]) ? { formula: subtotal(k), result: tVal[k] } : tVal[k])
+    })
+    tset('debt', { formula: subtotal('debt'), result: sorted.reduce((s, p) => {
+      const rc = p.revenue_collected || 0
+      return s + Math.max(0, (p.contract_value || 0) - (p.revenue_collected_original || rc))
+    }, 0) })
+    const tBaseKey = tVal.pb > 0 ? 'pb' : (tVal.cv > 0 ? 'cv' : 'rc')
+    const tBase = tVal[tBaseKey]
+    ;[['rcP', 'rc'], ['dcP', 'dc'], ['lcP', 'lc'], ['scP', 'sc'], ['tcP', 'tc']].forEach(([pk, k]) => {
+      tset(pk, { formula: `IFERROR(${tref(k)}/${tref(tBaseKey)},"")`, result: tBase > 0 ? tVal[k] / tBase : '' })
+    })
+    tset('margin', { formula: `IFERROR(${tref('pf')}/${tref('rc')},"")`, result: tVal.rc > 0 ? tVal.pf / tVal.rc : '' })
+    tset('prog', { formula: `${tref('rcP')}`, result: tBase > 0 ? tVal.rc / tBase : '' })
+    const thick = { style: 'medium', color: { argb: GREEN } }
+    cols.forEach((c, i) => {
+      const cell = trow.getCell(i + 1)
+      cell.font = { name: FONT, size: 10, bold: true }
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6F7EE' } }
+      cell.border = { top: thick, left: line, bottom: thick, right: line }
+      if (FMT[c.t]) { cell.numFmt = FMT[c.t]; cell.alignment = { vertical: 'middle', horizontal: 'right' } }
+      else cell.alignment = { vertical: 'middle', horizontal: 'center' }
+    })
+
+    // ── Ghi chú ──
+    const noteRow = TOTAL + 2
+    ws.mergeCells(noteRow, 1, noteRow, nCols)
+    const note = ws.getCell(noteRow, 1)
+    note.value = 'Ghi chú: Công nợ = Giá trị HĐ − Đã thu HĐ;  Tổng CP = CP trực tiếp + CP lương + CP chung;  Lợi nhuận = DT đã thu − Tổng CP;  Biên LN = Lợi nhuận / DT đã thu.  '
+      + (hasNganSach ? 'Các cột % NS tính trên Ngân sách; dự án chưa có ngân sách tính trên Giá trị HĐ.' : 'Các cột % GTHĐ tính trên Giá trị HĐ.')
+    note.font = { name: FONT, size: 9, italic: true, color: { argb: 'FF6B7280' } }
+    note.alignment = { vertical: 'top', horizontal: 'left', wrapText: true }
+    ws.getRow(noteRow).height = 26
+
+    ws.autoFilter = { from: { row: HEAD, column: 1 }, to: { row: LAST, column: nCols } }
+
+    // ── Tải file ──
+    const safeLabel = (fyLabel || title).replace(/[/\\?*[\]]/g, '-').substring(0, 40)
+    const fname = `TaiChinh_DuAn_${safeLabel}_${new Date().toISOString().slice(0, 10)}.xlsx`
+    const outBuf = await wb.xlsx.writeBuffer()
+    const blob = new Blob([outBuf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = fname
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    toast('Xuất Excel thành công!', 'success')
   } catch (e) {
     toast('Lỗi xuất Excel: ' + (e.message || e), 'error')
   }
