@@ -1115,6 +1115,7 @@ function navigate(page, opts = {}) {
 
   const pageEl = $(`page-${page}`)
   if (pageEl) pageEl.classList.add('active')
+  if (page === 'projects' || page === 'project-detail') _projSideAttach(page)
 
   const navKey = page === 'project-detail' ? 'projects' : page
   const navEl = document.querySelector(`[onclick="navigate('${navKey}')"]`)
@@ -1156,7 +1157,16 @@ function navigate(page, opts = {}) {
     if (typeof setProjectDashboardTab === 'function') setProjectDashboardTab(section)
     else if (typeof loadProjectDashboardPage === 'function') loadProjectDashboardPage()
   }
-  else if (page === 'projects') loadProjects()
+  else if (page === 'projects') {
+    // Bấm menu Dự án → mở luôn dự án xem gần nhất (giống Hồ sơ pháp lý).
+    // Không tự mở khi đi từ URL/nút Back (tránh kẹt lịch sử) hoặc khi chọn "Tổng quan".
+    const autoOpen = !opts.overview && !opts.fromHash && !_routeRestore
+    loadProjects().then(() => {
+      if (!autoOpen || !$('page-projects')?.classList.contains('active')) return
+      const pid = _projSidePickDefaultId()
+      if (pid) openProjectDetail(pid)
+    })
+  }
   else if (page === 'project-ownership') loadProjectOwnership()
   else if (page === 'tasks') loadTasks()
   else if (page === 'timesheet') loadTimesheets()
@@ -2600,22 +2610,7 @@ async function loadProjects(force = false) {
       onchange: (val) => { if (val) loadFinanceProject() }
     })
 
-    // Client filter combobox (unique clients from allProjects, sorted A-Z)
-    const uniqueClients = [...new Set(
-      allProjects.map(p => p.client).filter(c => c && c.trim())
-    )].sort((a, b) => a.localeCompare(b, 'vi'))
-    const clientItems = uniqueClients.map(c => ({ value: c, label: c }))
-    // Giữ chủ đầu tư đang lọc khi nạp lại (danh sách đã vẽ theo bộ lọc này ở trên)
-    const prevClient = _cbGetValue('projectClientCombobox')
-    createCombobox('projectClientCombobox', {
-      placeholder: '🏢 Tất cả chủ đầu tư',
-      items: clientItems,
-      value: uniqueClients.includes(prevClient) ? prevClient : '',
-      fullWidth: true,
-      onchange: () => filterProjects()
-    })
-    // Chủ đầu tư đang lọc không còn (đổi tên/xóa) → bộ lọc đã về "tất cả", vẽ lại cho khớp
-    if (prevClient && !uniqueClients.includes(prevClient)) filterProjects()
+    _initProjectClientCombobox()
 
   } catch (e) { toast('Lỗi tải dự án: ' + e.message, 'error') }
 }
@@ -2681,6 +2676,100 @@ function projGoPage(page) {
   if (grid) grid.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
+// ── Cột danh sách dự án bên trái (dùng chung trang tổng quan + chi tiết) ──
+const PROJ_SIDE_STORAGE_KEY = 'bim.projects.lastId'
+const _PROJ_STATUS_PRIORITY = { active: 0, planning: 1, on_hold: 2, completed: 3, cancelled: 4 }
+const _PROJ_STATUS_DOT = { active: '#00A651', planning: '#3b82f6', on_hold: '#f59e0b', completed: '#9ca3af', cancelled: '#ef4444' }
+const _PROJ_STATUS_LABEL = { active: 'Hoạt động', planning: 'Lập kế hoạch', on_hold: 'Tạm dừng', completed: 'Hoàn thành', cancelled: 'Đã hủy' }
+
+function _projSideSorted() {
+  return _projectListFiltered().sort((a, b) => {
+    const sa = _PROJ_STATUS_PRIORITY[a.status] ?? 9
+    const sb = _PROJ_STATUS_PRIORITY[b.status] ?? 9
+    if (sa !== sb) return sa - sb
+    return (a.code || '').localeCompare(b.code || '', 'vi')
+  })
+}
+
+/** Bộ lọc chủ đầu tư của danh sách dự án (dựng lại từ allProjects, giữ lựa chọn đang có). */
+function _initProjectClientCombobox() {
+  // Client filter combobox (unique clients from allProjects, sorted A-Z)
+  const uniqueClients = [...new Set(
+    allProjects.map(p => p.client).filter(c => c && c.trim())
+  )].sort((a, b) => a.localeCompare(b, 'vi'))
+  const clientItems = uniqueClients.map(c => ({ value: c, label: c }))
+  // Giữ chủ đầu tư đang lọc khi nạp lại (danh sách đã vẽ theo bộ lọc này ở trên)
+  const prevClient = _cbGetValue('projectClientCombobox')
+  createCombobox('projectClientCombobox', {
+    placeholder: '🏢 Tất cả chủ đầu tư',
+    items: clientItems,
+    value: uniqueClients.includes(prevClient) ? prevClient : '',
+    fullWidth: true,
+    onchange: () => filterProjects()
+  })
+  // Chủ đầu tư đang lọc không còn (đổi tên/xóa) → bộ lọc đã về "tất cả", vẽ lại cho khớp
+  if (prevClient && !uniqueClients.includes(prevClient)) filterProjects()
+}
+
+let _projSideLoadingFull = false
+/** Vào thẳng trang chi tiết (URL/F5) chỉ có danh sách rút gọn → nạp đủ để lọc theo loại, chủ đầu tư. */
+async function _projSideEnsureFull() {
+  if (_projSideLoadingFull) return
+  if (_projectsCacheKind === 'full' && _cbState['projectClientCombobox']) return
+  _projSideLoadingFull = true
+  try {
+    await fetchProjectsCached(false)
+    _initProjectClientCombobox()
+    renderProjSideList()
+  } catch (e) { /* giữ danh sách rút gọn */ }
+  finally { _projSideLoadingFull = false }
+}
+
+/** Chuyển cột danh sách vào trang đang hiển thị (projects | project-detail). */
+function _projSideAttach(page) {
+  const panel = $('projSidePanel')
+  const slot = $(`projSideSlot-${page}`)
+  if (panel && slot && panel.parentElement !== slot) slot.appendChild(panel)
+  const btn = $('projSideOverviewBtn')
+  if (btn) btn.style.display = page === 'projects' ? 'none' : ''
+  renderProjSideList()
+  if (page === 'project-detail') _projSideEnsureFull()
+}
+
+function renderProjSideList(scrollToActive = false) {
+  const el = $('projSideList')
+  if (!el) return
+  const list = _projSideSorted()
+  const count = $('projSideCount')
+  if (count) count.textContent = `${list.length} dự án`
+  if (!(allProjects || []).length) return
+  if (!list.length) {
+    el.innerHTML = '<div class="legal-project-empty">Không tìm thấy dự án</div>'
+    return
+  }
+  const onDetail = $('page-project-detail')?.classList.contains('active')
+  const activeId = onDetail ? Number(window._currentProjectDetailId) : 0
+  el.innerHTML = list.map(p => `<button type="button" class="legal-project-card${Number(p.id) === activeId ? ' active' : ''}" data-pid="${p.id}" onclick="openProjectDetail(${p.id})">
+      <div class="legal-project-code">${escHtml(p.code || '—')}</div>
+      <div class="legal-project-name">${escHtml(p.name || '')}</div>
+      <div class="proj-side-meta"><span class="proj-side-dot" style="background:${_PROJ_STATUS_DOT[p.status] || '#9ca3af'}"></span>${_PROJ_STATUS_LABEL[p.status] || escHtml(p.status || '')}${p.client ? ' • ' + escHtml(p.client) : ''}</div>
+    </button>`).join('')
+  if (scrollToActive) {
+    const act = el.querySelector('.legal-project-card.active')
+    if (act) el.scrollTop = Math.max(0, act.offsetTop - el.offsetTop - el.clientHeight / 2 + act.offsetHeight / 2)
+  }
+}
+
+/** Dự án mặc định khi vào trang: dự án xem gần nhất, không có thì dự án đầu danh sách. */
+function _projSidePickDefaultId() {
+  const list = _projSideSorted()
+  if (!list.length) return null
+  let saved = null
+  try { saved = sessionStorage.getItem(PROJ_SIDE_STORAGE_KEY) } catch (e) {}
+  if (saved && list.some(p => String(p.id) === String(saved))) return Number(saved)
+  return list[0].id
+}
+
 function renderProjectsGrid(projects) {
   // Thứ tự ưu tiên trạng thái: active → planning → on_hold → completed → cancelled
   const STATUS_PRIORITY = { active: 0, planning: 1, on_hold: 2, completed: 3, cancelled: 4 }
@@ -2696,6 +2785,7 @@ function renderProjectsGrid(projects) {
   ], _projAllData.length, PROJ_PAGE_SIZE)
   renderProjectRows()
   renderProjectPagination()
+  renderProjSideList()
 }
 
 function renderProjectRows() {
@@ -4074,6 +4164,8 @@ async function openProjectDetail(id, openChatTab = false) {
     window._currentProjectDetailMembers = project.members || []
 
     navigate('project-detail', { rest: [String(project.id)] })
+    try { sessionStorage.setItem(PROJ_SIDE_STORAGE_KEY, String(project.id)) } catch (e) {}
+    renderProjSideList(true)
 
     // Render paginated task list (after DOM is ready)
     setTimeout(() => {
@@ -4241,6 +4333,8 @@ function openProjectModal(project = null) {
   // Set management fee %
   const feePctEl = $('projectMgmtFeePct')
   if (feePctEl) feePctEl.value = project?.management_fee_pct != null ? project.management_fee_pct : ''
+  const deptShareEl = $('projectDeptSharePct')
+  if (deptShareEl) deptShareEl.value = project?.dept_share_pct != null ? project.dept_share_pct : ''
   // Update budget preview
   updateProjectBudgetPreview()
   $('projectStatus').value = project?.status || 'planning'
@@ -4270,6 +4364,10 @@ $('projectForm').addEventListener('submit', async (e) => {
     start_date: $('projectStartDate').value, end_date: $('projectEndDate').value,
     vat_pct: currentUser?.role === 'system_admin' ? (parseFloat($('projectVatPct')?.value) || 0) : undefined,
     management_fee_pct: currentUser?.role === 'system_admin' ? (parseFloat($('projectMgmtFeePct')?.value) || 0) : undefined,
+    // % doanh thu về phòng: để trống = chưa nhập (null)
+    dept_share_pct: currentUser?.role === 'system_admin' && $('projectDeptSharePct')
+      ? ($('projectDeptSharePct').value.trim() === '' ? null : parseFloat($('projectDeptSharePct').value))
+      : undefined,
     location: $('projectLocation').value,
     admin_id: parseInt($('projectAdmin').value) || null,
     leader_id: parseInt($('projectLeader').value) || null
@@ -12722,6 +12820,9 @@ function renderCostTable() {
         <span title="Nghiệm thu HĐ — giá trị trước VAT (= gross ÷ (1+VAT%))">Nghiệm thu HĐ<br><span class="normal-case font-normal text-amber-500">Trước VAT</span> <i class="fas fa-info-circle text-gray-300 ml-0.5"></i></span>
       </th>
       <th class="pb-3 pr-3 text-right">
+        <span title="Doanh thu về phòng = Nghiệm thu HĐ (trước VAT) × % về phòng của dự án. Chỉ để tham khảo, không tham gia tính ngân sách/lợi nhuận">DT về phòng<br><span class="normal-case font-normal text-purple-400">Theo tỷ lệ chia</span> <i class="fas fa-info-circle text-purple-300 ml-0.5"></i></span>
+      </th>
+      <th class="pb-3 pr-3 text-right">
         <span title="Dòng tiền — số đã thanh toán trước VAT">Dòng tiền<br><span class="normal-case font-normal text-blue-400">Trước VAT</span> <i class="fas fa-info-circle text-blue-200 ml-0.5"></i></span>
       </th>
       <th class="pb-3 pr-3 text-right">
@@ -12746,6 +12847,16 @@ function renderCostTable() {
       ? Number(r.cash_before_vat)
       : calcRevenueNet(r.cash_collected != null ? r.cash_collected : (r.paid_amount || 0), r.vat_pct || 0, 0)
     const revNs = (r) => r.booked_revenue != null ? Number(r.booked_revenue) : (r.amount || 0)
+    // DT về phòng = NT trước VAT × % về phòng của dự án; null khi dự án chưa nhập tỷ lệ (chỉ hiển thị)
+    const revDept = (r) => {
+      const pct = r.dept_share_pct
+      if (pct == null || pct === '' || !Number.isFinite(Number(pct))) return null
+      return revNt(r) * Number(pct) / 100
+    }
+    const deptSum = (rows) => {
+      const vals = rows.map(revDept).filter(v => v != null)
+      return vals.length ? fmt(vals.reduce((s, v) => s + v, 0)) : '—'
+    }
 
     const revTotalCollected    = revCollected.reduce((s, r) => s + revNs(r), 0)
     const revTotalAll          = displayRevenues.reduce((s, r) => s + revNs(r), 0)
@@ -12775,6 +12886,7 @@ function renderCostTable() {
       const cashBefore = revCash(r)
       const cashGross  = r.cash_collected != null ? r.cash_collected : (r.paid_amount || 0)
       const netAmount  = revNs(r)
+      const deptAmount = revDept(r)
       const feePct     = r.fee_pct  || 0
       const vatPct     = r.vat_pct  || 0
 
@@ -12815,6 +12927,10 @@ function renderCostTable() {
           ${fmt(ntBefore)}
           ${hasVat ? `<div class="text-xs font-normal text-gray-400 mt-0.5">có VAT: ${fmt(grossNt)}</div>` : ''}
         </td>
+        <td class="py-2 pr-3 text-sm text-right font-semibold ${deptAmount != null ? 'text-purple-600' : 'text-gray-300'}" title="${deptAmount != null ? `${fmt(ntBefore)} × ${Number(r.dept_share_pct)}% về phòng` : 'Dự án chưa nhập % doanh thu về phòng'}">
+          ${deptAmount != null ? fmt(deptAmount) : '—'}
+          ${deptAmount != null ? `<div class="text-xs font-normal text-gray-400 mt-0.5">${Number(r.dept_share_pct)}% nghiệm thu</div>` : ''}
+        </td>
         <td class="py-2 pr-3 text-sm text-right font-semibold ${cashBefore > 0 ? 'text-blue-600' : 'text-gray-300'}" title="${hasVat && cashGross > 0 ? 'Gross có VAT: ' + fmt(cashGross) : ''}">
           ${cashBefore > 0 ? fmt(cashBefore) : '—'}
           ${hasVat && cashGross > 0 ? `<div class="text-xs font-normal text-gray-400 mt-0.5">có VAT: ${fmt(cashGross)}</div>` : ''}
@@ -12830,7 +12946,7 @@ function renderCostTable() {
           </button>
         </td>
       </tr>`
-    }).join('') || '<tr><td colspan="9" class="text-center py-6 text-gray-400"><i class="fas fa-info-circle mr-1"></i>Doanh thu được đồng bộ tự động từ <strong>Tình trạng thanh toán</strong></td></tr>'
+    }).join('') || '<tr><td colspan="10" class="text-center py-6 text-gray-400"><i class="fas fa-info-circle mr-1"></i>Doanh thu được đồng bộ tự động từ <strong>Tình trạng thanh toán</strong></td></tr>'
 
     // ── Tổng cộng footer — cột: NT | Dòng tiền | DT NS ──────────────
     const revTfoot = document.getElementById('revTfoot')
@@ -12846,6 +12962,7 @@ function renderCostTable() {
             Đang xử lý (đã ghi sổ) — ${countProcessing} khoản
           </td>
           <td class="py-2 pr-3 text-right font-bold text-sky-800 text-sm whitespace-nowrap">${fmt(revTotalOrigProcessing)}</td>
+          <td class="py-2 pr-3 text-right font-bold text-purple-600 text-sm whitespace-nowrap">${deptSum(revProcessing)}</td>
           <td class="py-2 pr-3 text-right font-bold text-gray-300 text-sm whitespace-nowrap">—</td>
           <td class="py-2 pr-3 text-right font-bold text-sky-800 text-sm whitespace-nowrap">${fmt(revTotalProcessing)}</td>
           <td></td>
@@ -12857,6 +12974,7 @@ function renderCostTable() {
             Chờ thanh toán — ${countPending} khoản
           </td>
           <td class="py-2 pr-3 text-right font-bold text-amber-600 text-sm whitespace-nowrap">${fmt(revTotalOrigPending)}</td>
+          <td class="py-2 pr-3 text-right font-bold text-purple-600 text-sm whitespace-nowrap">${deptSum(revPending)}</td>
           <td class="py-2 pr-3 text-right font-bold text-gray-300 text-sm whitespace-nowrap">—</td>
           <td class="py-2 pr-3 text-right font-bold text-amber-600 text-sm whitespace-nowrap">${fmt(revTotalPending)}</td>
           <td></td>
@@ -12867,6 +12985,7 @@ function renderCostTable() {
             Đã thu (paid + partial) — ${countCollected} khoản
           </td>
           <td class="py-2 pr-3 text-right font-bold text-gray-500 text-sm whitespace-nowrap">${fmt(revTotalOrigCollected)}</td>
+          <td class="py-2 pr-3 text-right font-bold text-purple-600 text-sm whitespace-nowrap">${deptSum(revCollected)}</td>
           <td class="py-2 pr-3 text-right font-bold text-blue-600 text-sm whitespace-nowrap">${revTotalCashCollected > 0 ? fmt(revTotalCashCollected) : '—'}</td>
           <td class="py-2 pr-3 text-right font-bold text-green-700 text-sm whitespace-nowrap">${fmt(revTotalCollected)}</td>
           <td></td>
@@ -12876,6 +12995,7 @@ function renderCostTable() {
             <i class="fas fa-sigma mr-1"></i>Tổng cộng (${displayRevenues.length} khoản)
           </td>
           <td class="py-2 pr-3 text-right font-bold text-gray-400 text-sm whitespace-nowrap">${fmt(revTotalOrigAll)}</td>
+          <td class="py-2 pr-3 text-right font-bold text-purple-600 text-sm whitespace-nowrap">${deptSum(displayRevenues)}</td>
           <td class="py-2 pr-3 text-right font-bold text-blue-500 text-sm whitespace-nowrap">${revTotalCashAll > 0 ? fmt(revTotalCashAll) : '—'}</td>
           <td class="py-2 pr-3 text-right font-bold text-gray-700 text-sm whitespace-nowrap">${fmt(revTotalAll)}</td>
           <td></td>

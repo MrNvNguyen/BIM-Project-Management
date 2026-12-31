@@ -2131,6 +2131,12 @@
     .legal-project-card { width: 100%; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--shell-border); background: var(--shell-input-bg); color: var(--shell-text); cursor: pointer; transition: background .15s, border-color .15s; }
     .legal-project-card:hover { background: var(--shell-row-hover); border-color: var(--shell-border-strong); }
     .legal-project-card.active { border-color: var(--primary); background: rgba(0, 166, 81, 0.1); box-shadow: 0 0 0 1px rgba(0, 166, 81, 0.25); }
+    /* Khung trang giãn theo chiều rộng cửa sổ (trước đây giới hạn 1400px) */
+    .page-width-wrap { width: 100%; }
+    .proj-side-list { max-height: calc(100vh - 330px); }
+    .proj-side-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--shell-text-muted); margin-top: 3px; }
+    .proj-side-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    @media (min-width: 1024px) { .proj-side-col { position: sticky; top: 12px; } }
     .legal-project-pkgs { font-size: 11px; color: var(--shell-text-muted); margin-top: 2px; }
     .legal-info-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
     @media (max-width: 800px) { .legal-info-kpis { grid-template-columns: 1fr; } }
@@ -3355,6 +3361,7 @@
       .legal-layout-row { flex-direction: column; }
       .legal-left-col { width: 100%; min-width: 0; }
       .legal-project-list { max-height: 28vh; }
+      .proj-side-list { max-height: 28vh; }
       .legal-page-heading h2 { font-size: 1.15rem; }
       .legal-page-actions { width: 100%; justify-content: flex-start; }
       .legal-pkg-sheet { overflow-x: auto; }
@@ -3721,7 +3728,7 @@
 
     <!-- Pages Container -->
     <div class="p-6">
-      <div style="max-width:1400px;margin:0 auto">
+      <div class="page-width-wrap">
 
       <!-- ========== EXECUTIVE PMO DASHBOARD ========== -->
       <div id="page-executive-dashboard" class="page">
@@ -4177,38 +4184,7 @@
             <p class="text-gray-500 text-sm">Danh sách và quản lý các dự án BIM</p>
           </div>
           <div class="flex items-center gap-2">
-            <button type="button" onclick="exportProjectsExcelByClient()" class="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-lg transition-colors shadow-sm" title="Xuất danh sách dự án theo chủ đầu tư">
-              <i class="fas fa-file-excel"></i> Xuất Excel
-            </button>
-            <button id="btnNewProject" onclick="openProjectModal()" class="btn-primary flex items-center gap-2 hidden">
-              <i class="fas fa-plus"></i>Tạo dự án mới
-            </button>
-          </div>
-        </div>
-
-        <!-- Filters -->
-        <div class="card mb-4">
-          <div class="flex flex-wrap gap-3 items-center">
-            <input type="text" id="projectSearch" placeholder="🔍 Tìm kiếm dự án..." class="input-field" style="width:250px" oninput="filterProjects()">
-            <select id="projectStatusFilter" class="select-field" style="width:150px" onchange="filterProjects()">
-              <option value="">Tất cả trạng thái</option>
-              <option value="planning">Lập kế hoạch</option>
-              <option value="active">Đang hoạt động</option>
-              <option value="on_hold">Tạm dừng</option>
-              <option value="completed">Hoàn thành</option>
-            </select>
-            <select id="projectTypeFilter" class="select-field" style="width:160px" onchange="filterProjects()">
-              <option value="">Tất cả loại</option>
-              <option value="building">Công trình</option>
-              <option value="infrastructure">Hạ tầng</option>
-              <option value="transport">Giao thông</option>
-              <option value="energy">Năng lượng</option>
-              <option value="hydraulic">Thủy lợi</option>
-            </select>
-            <!-- Client filter combobox -->
-            <div id="projectClientCombobox" class="relative" style="min-width:190px"></div>
-            <!-- View toggle -->
-            <div class="ml-auto flex items-center gap-1 bg-gray-100 rounded-lg p-1">
+            <div class="flex items-center gap-1 bg-gray-100 rounded-lg p-1">
               <button id="btnViewCard" onclick="setProjectView('card')" title="Dạng thẻ"
                 class="view-toggle-btn active px-3 py-1.5 rounded-md text-sm transition-all">
                 <i class="fas fa-th-large"></i>
@@ -4218,11 +4194,55 @@
                 <i class="fas fa-list"></i>
               </button>
             </div>
+            <button type="button" onclick="exportProjectsExcelByClient()" class="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-medium rounded-lg transition-colors shadow-sm" title="Xuất danh sách dự án theo chủ đầu tư">
+              <i class="fas fa-file-excel"></i> Xuất Excel
+            </button>
+            <button id="btnNewProject" onclick="openProjectModal()" class="btn-primary flex items-center gap-2 hidden">
+              <i class="fas fa-plus"></i>Tạo dự án mới
+            </button>
           </div>
         </div>
 
-        <div id="projectsGrid"></div>
-        <div id="projectPagination"></div>
+        <div class="legal-layout-row">
+          <div class="legal-left-col proj-side-col" id="projSideSlot-projects">
+            <!-- Cột danh sách dự án: dùng chung cho trang tổng quan và trang chi tiết (JS chuyển node giữa 2 slot) -->
+            <div id="projSidePanel" class="legal-left-panel">
+              <input type="text" id="projectSearch" placeholder="🔍 Tìm dự án…" class="input-field" oninput="filterProjects()" autocomplete="off">
+              <div class="grid grid-cols-2 gap-2 mt-2">
+                <select id="projectStatusFilter" class="select-field" onchange="filterProjects()">
+                  <option value="">Tất cả trạng thái</option>
+                  <option value="planning">Lập kế hoạch</option>
+                  <option value="active">Đang hoạt động</option>
+                  <option value="on_hold">Tạm dừng</option>
+                  <option value="completed">Hoàn thành</option>
+                </select>
+                <select id="projectTypeFilter" class="select-field" onchange="filterProjects()">
+                  <option value="">Tất cả loại</option>
+                  <option value="building">Công trình</option>
+                  <option value="infrastructure">Hạ tầng</option>
+                  <option value="transport">Giao thông</option>
+                  <option value="energy">Năng lượng</option>
+                  <option value="hydraulic">Thủy lợi</option>
+                </select>
+              </div>
+              <!-- Client filter combobox -->
+              <div id="projectClientCombobox" class="relative mt-2"></div>
+              <div class="flex items-center justify-between mt-2">
+                <span id="projSideCount" class="text-xs text-gray-500"></span>
+                <button type="button" id="projSideOverviewBtn" onclick="navigate('projects', { overview: true })" class="text-xs text-primary hover:underline" title="Xem tất cả dự án dạng thẻ / bảng">
+                  <i class="fas fa-th-large mr-1"></i>Tổng quan
+                </button>
+              </div>
+              <div id="projSideList" class="legal-project-list proj-side-list">
+                <div class="legal-project-empty"><i class="fas fa-spinner fa-spin mr-1"></i>Đang tải…</div>
+              </div>
+            </div>
+          </div>
+          <div class="legal-right-col">
+            <div id="projectsGrid"></div>
+            <div id="projectPagination"></div>
+          </div>
+        </div>
       </div>
 
       <!-- ========== NGƯỜI ĐẢM NHIỆM DỰ ÁN ========== -->
@@ -4258,8 +4278,11 @@
 
       <!-- PROJECT DETAIL (sub-page) -->
       <div id="page-project-detail" class="page">
+       <div class="legal-layout-row">
+        <div class="legal-left-col proj-side-col" id="projSideSlot-project-detail"></div>
+        <div class="legal-right-col">
         <div class="flex items-center gap-3 mb-6">
-          <button onclick="navigate('projects')" class="text-gray-500 hover:text-gray-800"><i class="fas fa-arrow-left text-lg"></i></button>
+          <button onclick="navigate('projects', { overview: true })" title="Tổng quan tất cả dự án" class="text-gray-500 hover:text-gray-800"><i class="fas fa-arrow-left text-lg"></i></button>
           <div>
             <h1 class="text-2xl font-bold text-gray-800" id="projectDetailName">Chi tiết dự án</h1>
             <p class="text-gray-500 text-sm" id="projectDetailCode"></p>
@@ -4271,6 +4294,8 @@
           <span id="projectDetailStatus" class="badge ml-auto"></span>
         </div>
         <div id="projectDetailContent"></div>
+        </div><!-- .legal-right-col -->
+       </div><!-- .legal-layout-row -->
       </div>
 
       <!-- ========== TASKS ========== -->
@@ -6508,7 +6533,7 @@
         </div>
       </div>
 
-      <div style="max-width:1400px;margin:0 auto">
+      <div class="page-width-wrap">
 
       <!-- ========== PRODUCTIVITY PAGE ========== -->
       <div id="page-productivity" class="page">
@@ -8182,6 +8207,14 @@
             <p class="text-xs text-gray-400 mt-0.5">= Giá trị HĐ × (1 - % phí QL)</p>
           </div>
         </div>
+        <div class="mt-4">
+          <label class="label">% Doanh thu về phòng</label>
+          <div class="flex items-center gap-2">
+            <input type="number" id="projectDeptSharePct" class="input-field" placeholder="Chưa nhập" min="0" max="100" step="0.1">
+            <span class="text-gray-500 text-sm font-medium">%</span>
+          </div>
+          <p class="text-xs text-gray-400 mt-1">Tỷ lệ giá trị nghiệm thu (trước VAT) chia về phòng. Chỉ để hiển thị ở tab Doanh thu, không ảnh hưởng ngân sách hay lợi nhuận.</p>
+        </div>
       </div>
       <div>
         <label class="label">Địa điểm</label>
@@ -9633,7 +9666,7 @@
 </div>
 
 <!-- Zoom prevention + chart resize handler -->
-<script src="/static/app.js?v=20261230e"></script>
+<script src="/static/app.js?v=20261231c"></script>
 <script src="/static/modules/assets.js?v=20261230a"></script>
 <script src="/static/design-hstk.js?v=20261008h"></script>
 <script>

@@ -33,6 +33,7 @@ import {
   displayRevenuePaymentStatus,
   enrichPaymentMetrics,
   enrichRevenueRow,
+  normalizeDeptSharePct,
   fetchAllProjectsHoursByMonth,
   fetchCompanyEffHoursByMonth,
   fetchCompanyHoursByMonthFull,
@@ -2000,7 +2001,7 @@ app.get('/api/projects', authMiddleware, async (c) => {
       SELECT
         p.id, p.code, p.name, p.description, p.client, p.project_type, p.status,
         p.start_date, p.end_date, p.location, p.admin_id, p.leader_id, p.progress,
-        p.created_by, p.created_at, p.updated_at, p.management_fee_pct, p.vat_pct,
+        p.created_by, p.created_at, p.updated_at, p.management_fee_pct, p.vat_pct, p.dept_share_pct,
         p.contract_value, p.budget, p.project_code_letter, p.priority,
         u1.full_name as admin_name,
         u2.full_name as leader_name,
@@ -2280,11 +2281,12 @@ app.post('/api/projects', authMiddleware, async (c) => {
 
     const feePct = Math.min(100, Math.max(0, parseFloat(management_fee_pct) || 0))
     const vatPct = Math.min(100, Math.max(0, parseFloat(vat_pct) || 0))
+    const deptSharePct = normalizeDeptSharePct(data.dept_share_pct)
     const result = await db.prepare(
-      `INSERT INTO projects (code, name, description, client, project_type, status, start_date, end_date, budget, contract_value, management_fee_pct, vat_pct, location, admin_id, leader_id, project_code_letter, priority, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO projects (code, name, description, client, project_type, status, start_date, end_date, budget, contract_value, management_fee_pct, vat_pct, dept_share_pct, location, admin_id, leader_id, project_code_letter, priority, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(codeNorm, name, description || null, client || null, project_type || 'building', status || 'planning',
-      start_date || null, end_date || null, budget || 0, 0, feePct, vatPct, location || null,
+      start_date || null, end_date || null, budget || 0, 0, feePct, vatPct, deptSharePct, location || null,
       admin_id || user.id, leader_id || null, project_code_letter || codeNorm, priority, user.id).run()
 
     const projectId = result.meta.last_row_id
@@ -2382,8 +2384,9 @@ app.put('/api/projects/:id', authMiddleware, async (c) => {
       if (!priority) return c.json({ error: 'Ưu tiên dự án không hợp lệ (high | medium | low)' }, 400)
       data.priority = priority
     }
+    if (data.dept_share_pct !== undefined) data.dept_share_pct = normalizeDeptSharePct(data.dept_share_pct)
     const allowedFields = user.role === 'system_admin'
-      ? ['code','name','description','client','project_type','status','start_date','end_date','management_fee_pct','vat_pct','location','admin_id','leader_id','progress','project_code_letter','priority']
+      ? ['code','name','description','client','project_type','status','start_date','end_date','management_fee_pct','vat_pct','dept_share_pct','location','admin_id','leader_id','progress','project_code_letter','priority']
       : ['name','description','client','project_type','status','start_date','end_date','location','leader_id','progress','project_code_letter','priority']
     if (data.code !== undefined && user.role === 'system_admin') {
       const codeNorm = String(data.code).trim()
@@ -6117,6 +6120,8 @@ app.get('/api/revenues', authMiddleware, adminOnly, async (c) => {
         -- Dòng tiền = số tiền thực đã thu (paid_amount từ payment_requests)
         COALESCE(pq.paid_amount, 0)         AS paid_amount,
         p.management_fee_pct               AS fee_pct,
+        -- % doanh thu nghiệm thu về phòng — chỉ hiển thị, không tham gia tính ngân sách/lợi nhuận
+        p.dept_share_pct                   AS dept_share_pct,
         COALESCE(pq.vat_pct, 0)            AS vat_pct
       FROM project_revenues pr
       JOIN projects p ON p.id = pr.project_id
