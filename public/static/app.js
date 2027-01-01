@@ -4011,13 +4011,13 @@ async function openProjectDetail(id, openChatTab = false) {
         <div class="card">
           <p class="text-xs text-gray-500 mb-1">Giá trị HĐ</p>
           <p class="font-bold text-green-600">${fmt(project.contract_value)} VNĐ</p>
-          ${project.management_fee_pct > 0 ? `<p class="text-xs text-gray-400 mt-0.5">Phí QL: ${project.management_fee_pct}%</p>` : ''}
+          ${project.management_fee_pct > 0 ? `<p class="text-xs text-gray-400 mt-0.5">Phí QL: ${fmtPct(project.management_fee_pct)}%</p>` : ''}
         </div>
         ${project.project_budget > 0 ? `
         <div class="card" style="border-left:3px solid #059669">
           <p class="text-xs text-gray-500 mb-1"><i class="fas fa-wallet mr-1 text-emerald-500"></i>Ngân sách dự án</p>
           <p class="font-bold text-emerald-700">${fmt(project.project_budget)} VNĐ</p>
-          <p class="text-xs text-gray-400 mt-0.5">= HĐ × (1 - ${project.management_fee_pct || 0}%)</p>
+          <p class="text-xs text-gray-400 mt-0.5">= HĐ × (1 - ${fmtPct(project.management_fee_pct)}%)</p>
         </div>` : ''}` : ''}
         <div class="card">
           <p class="text-xs text-gray-500 mb-1">Tiến độ tổng</p>
@@ -4242,36 +4242,54 @@ function confirmDeleteProject(id, name) {
   )
 }
 
-let _projectPackageGross = 0
+// Tổng hợp các gói thầu của dự án đang mở trong form: mỗi gói tự tách VAT và trừ phí quản lý theo tỷ lệ của nó
+let _projectPackageSummary = { count: 0, gross: 0, contractValue: 0, budget: 0 }
+
+function summarizeLegalPackages(packages) {
+  const out = { count: 0, gross: 0, contractValue: 0, budget: 0 }
+  for (const p of (packages || [])) {
+    const gross = Number(p.contract_value) || 0
+    const vat = Number(p.vat_pct) || 0
+    const fee = Number(p.management_fee_pct) || 0
+    const before = vat > 0 ? Math.round(gross / (1 + vat / 100)) : gross
+    out.count += 1
+    out.gross += gross
+    out.contractValue += before
+    out.budget += before > 0 ? Math.round(before * (1 - fee / 100)) : 0
+  }
+  return out
+}
 
 function refreshProjectContractPreview() {
   const hint = $('projectContractHint')
-  const vat = parseFloat($('projectVatPct')?.value) || 0
-  const gross = _projectPackageGross || 0
-  const before = vat > 0 ? Math.round(gross / (1 + vat / 100)) : Math.round(gross)
-  setMoneyInput('projectContractValue', before)
+  const s = _projectPackageSummary
+  setMoneyInput('projectContractValue', s.contractValue)
   if (hint) {
-    const grossText = new Intl.NumberFormat('vi-VN').format(gross)
-    hint.textContent = vat > 0
-      ? `= ${grossText} ÷ (1+${vat}% VAT) — khóa theo tổng gói thầu`
-      : `= ${grossText} — chưa khai VAT, bằng tổng gói thầu`
+    const grossText = new Intl.NumberFormat('vi-VN').format(s.gross)
+    hint.textContent = s.count
+      ? `= tổng ${s.count} gói thầu (${grossText} gồm VAT), mỗi gói tách VAT theo % của gói`
+      : 'Chưa có gói thầu. Giá trị HĐ lấy theo các gói thầu ở Hồ sơ pháp lý.'
   }
-  updateProjectBudgetPreview()
 }
 
 async function refreshProjectContractFromPackages(projectId) {
   const input = $('projectContractValue')
   if (input) input.readOnly = true
+  _projectPackageSummary = summarizeLegalPackages([])
   if (!projectId) {
-    _projectPackageGross = 0
     refreshProjectContractPreview()
     return
   }
   try {
     const data = await api(`/legal/${projectId}/packages`)
-    _projectPackageGross = (data.packages || []).reduce((s, p) => s + (Number(p.contract_value) || 0), 0)
+    _projectPackageSummary = summarizeLegalPackages(data.packages)
   } catch (_) {
-    _projectPackageGross = parseMoneyVal('projectContractValue') || 0
+    // Không tải được gói thầu: giữ số liệu đã lưu của dự án
+    const p = (allProjects || []).find(x => Number(x.id) === Number(projectId))
+    const cv = Number(p?.contract_value) || 0
+    _projectPackageSummary = { count: 0, gross: cv, contractValue: cv, budget: Number(p?.project_budget) || 0 }
+    setMoneyInput('projectContractValue', cv)
+    return
   }
   refreshProjectContractPreview()
 }
@@ -4282,22 +4300,8 @@ function _applyProjectContractSync(projectId, payload) {
   if (!p) return
   p.contract_value = payload.contract_value
   if (payload.vat_pct != null) p.vat_pct = payload.vat_pct
-}
-
-function updateProjectBudgetPreview() {
-  const previewEl = $('projectBudgetPreview')
-  if (!previewEl) return
-  const contractVal = parseMoneyVal('projectContractValue') || 0
-  const feePctEl = $('projectMgmtFeePct')
-  const feePct = feePctEl ? (parseFloat(feePctEl.value) || 0) : 0
-  if (contractVal <= 0) {
-    previewEl.textContent = '—'
-    previewEl.className = 'font-bold text-gray-400 text-base mt-1'
-    return
-  }
-  const budget = Math.round(contractVal * (1 - feePct / 100))
-  previewEl.textContent = new Intl.NumberFormat('vi-VN').format(budget) + ' ₫'
-  previewEl.className = 'font-bold text-green-700 text-base mt-1'
+  if (payload.management_fee_pct != null) p.management_fee_pct = payload.management_fee_pct
+  if (payload.project_budget != null) p.project_budget = payload.project_budget
 }
 
 function projectClientChoices() {
@@ -4361,21 +4365,10 @@ function openProjectModal(project = null) {
   $('projectStartDate').value = project?.start_date || ''
   $('projectEndDate').value = project?.end_date || ''
   setMoneyInput('projectContractValue', project?.contract_value || 0)
-  const vatEl = $('projectVatPct')
-  if (vatEl) vatEl.value = project?.vat_pct != null ? project.vat_pct : 0
   refreshProjectContractFromPackages(project?.id)
   // Show/hide contract value & management fee fields based on role
   const contractRow = document.getElementById('contractValueRow')
   if (contractRow) contractRow.style.display = isAdmin ? '' : 'none'
-  const mgmtFeeRow = document.getElementById('managementFeeRow')
-  if (mgmtFeeRow) mgmtFeeRow.style.display = isAdmin ? '' : 'none'
-  // Set management fee %
-  const feePctEl = $('projectMgmtFeePct')
-  if (feePctEl) feePctEl.value = project?.management_fee_pct != null ? project.management_fee_pct : ''
-  const deptShareEl = $('projectDeptSharePct')
-  if (deptShareEl) deptShareEl.value = project?.dept_share_pct != null ? project.dept_share_pct : ''
-  // Update budget preview
-  updateProjectBudgetPreview()
   $('projectStatus').value = project?.status || 'planning'
   if ($('projectPriority')) $('projectPriority').value = project?.priority || 'medium'
   $('projectLocation').value = project?.location || ''
@@ -4401,12 +4394,6 @@ $('projectForm').addEventListener('submit', async (e) => {
     project_type: $('projectType').value, status: $('projectStatus').value,
     priority: $('projectPriority')?.value || 'medium',
     start_date: $('projectStartDate').value, end_date: $('projectEndDate').value,
-    vat_pct: currentUser?.role === 'system_admin' ? (parseFloat($('projectVatPct')?.value) || 0) : undefined,
-    management_fee_pct: currentUser?.role === 'system_admin' ? (parseFloat($('projectMgmtFeePct')?.value) || 0) : undefined,
-    // % doanh thu về phòng: để trống = chưa nhập (null)
-    dept_share_pct: currentUser?.role === 'system_admin' && $('projectDeptSharePct')
-      ? ($('projectDeptSharePct').value.trim() === '' ? null : parseFloat($('projectDeptSharePct').value))
-      : undefined,
     location: $('projectLocation').value,
     admin_id: parseInt($('projectAdmin').value) || null,
     leader_id: parseInt($('projectLeader').value) || null
@@ -16951,7 +16938,7 @@ async function loadFinanceProject() {
           <div class="text-right text-xs text-gray-500">
             <div><i class="fas fa-calendar-alt mr-1 text-blue-400"></i>Kỳ báo cáo: <strong class="text-gray-700">${periodLabel}</strong></div>
             <div class="mt-1"><i class="fas fa-file-contract mr-1 text-green-500"></i>Giá trị HĐ: <strong class="text-green-700">${fmtMoney(project.contract_value)}</strong></div>
-            ${project.project_budget > 0 ? `<div class="mt-0.5"><i class="fas fa-wallet mr-1 text-emerald-500"></i>Ngân sách: <strong class="text-emerald-700">${fmtMoney(project.project_budget)}</strong>${project.management_fee_pct > 0 ? `<span class="text-gray-400 text-xs ml-1">(trừ ${project.management_fee_pct}% phí QL)</span>` : ''}</div>` : ''}
+            ${project.project_budget > 0 ? `<div class="mt-0.5"><i class="fas fa-wallet mr-1 text-emerald-500"></i>Ngân sách: <strong class="text-emerald-700">${fmtMoney(project.project_budget)}</strong>${project.management_fee_pct > 0 ? `<span class="text-gray-400 text-xs ml-1">(trừ ${fmtPct(project.management_fee_pct)}% phí QL)</span>` : ''}</div>` : ''}
           </div>
         </div>
       </div>
@@ -17110,7 +17097,7 @@ async function loadFinanceProject() {
           <div class="bg-emerald-50 rounded-lg p-3" style="border:1px solid #d1fae5">
             <p class="text-xs text-gray-500"><i class="fas fa-wallet mr-1 text-emerald-500"></i>Ngân sách dự án</p>
             <p class="font-bold text-emerald-700 text-base mt-1">${fmtMoney(project.project_budget)}</p>
-            ${project.management_fee_pct > 0 ? `<p class="text-xs text-gray-400 mt-0.5">Trừ ${project.management_fee_pct}% phí QL</p>` : ''}
+            ${project.management_fee_pct > 0 ? `<p class="text-xs text-gray-400 mt-0.5">Trừ ${fmtPct(project.management_fee_pct)}% phí QL</p>` : ''}
           </div>` : ''}
           <div class="${summary.total_revenue > 0 ? 'bg-' + (summary.total_revenue >= _budgetBase * 0.5 ? 'green' : 'amber') + '-50' : 'bg-gray-50'} rounded-lg p-3">
             <p class="text-xs text-gray-500">Tỷ lệ thực hiện / GTHĐ</p>
@@ -18973,6 +18960,11 @@ function switchAnalyticsTab(tab, force = false) {
 }
 
 // ---- Helpers ----
+// Tỷ lệ % hiển thị tối đa 2 số lẻ (tỷ lệ quy đổi của dự án nhiều gói thầu có thể lẻ)
+function fmtPct(n) {
+  return +(Number(n) || 0).toFixed(2)
+}
+
 // Luôn hiển thị theo triệu (Tr), kể cả giá trị từ 1 tỷ trở lên — để các dòng trong cùng cột so sánh được
 function fmtTr(n) {
   const v = Math.round(n || 0)
@@ -20637,7 +20629,7 @@ async function renderProjectFinancialTab(force = false) {
                     </td>
                     <td class="py-2 px-3 text-right whitespace-nowrap">
                       <span class="font-semibold text-indigo-700">${p.contract_value > 0 ? fmtM(p.contract_value) : '<span class="text-gray-300">—</span>'}</span>
-                      ${p.management_fee_pct > 0 ? `<div class="text-xs text-gray-400">phí QL ${p.management_fee_pct}%</div>` : ''}
+                      ${p.management_fee_pct > 0 ? `<div class="text-xs text-gray-400">phí QL ${fmtPct(p.management_fee_pct)}%</div>` : ''}
                     </td>
                     <td class="py-2 px-3 text-right whitespace-nowrap" style="background:#f0f9ff">
                       <span class="font-semibold text-cyan-700">${(p.revenue_collected_original || p.revenue_collected) > 0 ? fmtM(p.revenue_collected_original || p.revenue_collected) : '<span class="text-gray-300">—</span>'}</span>
@@ -22101,7 +22093,7 @@ function renderLegalProjectInfo() {
       ${legalPackageSignPickHtml(pkg.id, pkg.contract_signed)}
       <div class="sub">${escHtml(start)}</div>
       <div class="sub">${escHtml(end)}</div>
-      <div class="val">${dong(pkg.contract_value || 0)}</div>
+      <div class="val">${dong(pkg.contract_value || 0)}${legalPackageRatesLine(pkg)}</div>
       <div class="legal-pkg-actions">
         <button type="button" class="text-blue-400 hover:text-blue-300" title="Sửa" onclick="openLegalPackageForm(${pkg.id})"><i class="fas fa-pen"></i></button>
         <button type="button" class="text-red-400 hover:text-red-300" title="Xóa" onclick="confirmDeleteLegalPackage(${pkg.id})"><i class="fas fa-trash"></i></button>
@@ -22121,6 +22113,21 @@ function renderLegalProjectInfo() {
   </div>` : ''
   const client = proj.client || apiProj.client || ''
   const desc = proj.description || ''
+  // Ngân sách dự án = tổng ngân sách các gói — chỉ system_admin thấy (cùng quyền với việc khai tỷ lệ)
+  const pkgSum = summarizeLegalPackages(packages)
+  const budgetBox = currentUser?.role === 'system_admin' ? `<div class="legal-budget-box">
+        <div class="legal-info-kpi">
+          <div class="k">Giá trị HĐ trước VAT</div>
+          <div class="v">${packages.length ? dong(pkgSum.contractValue) : '—'}</div>
+          <div class="f">= tổng các gói, mỗi gói tách VAT theo % của gói</div>
+        </div>
+        <div class="legal-info-kpi budget">
+          <div class="k">Ngân sách dự án</div>
+          <div class="v">${packages.length ? dong(pkgSum.budget) : '—'}</div>
+          <div class="f">= tổng ngân sách các gói thầu (GTHĐ gói × (1 − % phí QL của gói))</div>
+        </div>
+        <p class="note"><i class="fas fa-info-circle mr-1"></i>% VAT, % chi phí quản lý và % doanh thu về phòng khai theo từng gói thầu: bấm nút Sửa ở gói thầu bên dưới.</p>
+      </div>` : ''
   el.innerHTML = `
     <div class="card mb-4">
       <div class="flex items-start justify-between gap-3 mb-4">
@@ -22145,6 +22152,7 @@ function renderLegalProjectInfo() {
           <div class="v" id="legalInfoCostA">—</div>
         </div>
       </div>
+      ${budgetBox}
       <div class="flex items-center justify-between mb-3">
         <h4 class="font-bold text-gray-800"><i class="fas fa-file-contract mr-2 text-primary"></i>Danh sách gói thầu / hợp đồng (${packages.length} gói${packages.length ? ` · ${signedCount} đã ký` : ''})</h4>
         <button type="button" class="btn-primary text-sm" onclick="openLegalPackageForm()"><i class="fas fa-plus mr-1"></i>Thêm gói thầu</button>
@@ -22157,6 +22165,13 @@ function renderLegalProjectInfo() {
       if (node) node.textContent = dong(data?.page_total || 0)
     }).catch(() => {})
   }
+}
+
+// Dòng tỷ lệ dưới giá trị gói thầu — chỉ system_admin thấy (cùng quyền với việc khai tỷ lệ)
+function legalPackageRatesLine(pkg) {
+  if (currentUser?.role !== 'system_admin') return ''
+  const dept = pkg.dept_share_pct == null || pkg.dept_share_pct === '' ? '—' : fmtPct(pkg.dept_share_pct) + '%'
+  return `<div class="legal-pkg-rates">VAT ${fmtPct(pkg.vat_pct)}% · Phí QL ${fmtPct(pkg.management_fee_pct)}% · Về phòng ${dept}</div>`
 }
 
 function legalPackageSignPickHtml(pkgId, signed) {
@@ -22229,7 +22244,36 @@ function openLegalPackageForm(pkgId) {
   if (signed) signed.checked = Number(pkg?.contract_signed) === 1
   const seedWrap = $('legalPkgSeedWrap')
   if (seedWrap) seedWrap.style.display = pkg ? 'none' : ''
+  // % VAT, % phí quản lý, % DT về phòng của gói — chỉ system_admin khai.
+  // Gói mới gợi ý theo gói gần nhất của dự án (máy chủ cũng mặc định như vậy).
+  const ratesRow = $('legalPkgRatesRow')
+  if (ratesRow) {
+    const isAdmin = currentUser?.role === 'system_admin'
+    ratesRow.style.display = isAdmin ? '' : 'none'
+    const pkgs = _legalOverviewData?.packages || []
+    const src = pkg || pkgs[pkgs.length - 1] || _legalOverviewData?.project || {}
+    $('legalPkgVatPct').value = src.vat_pct != null ? fmtPct(src.vat_pct) : 0
+    $('legalPkgFeePct').value = src.management_fee_pct != null ? fmtPct(src.management_fee_pct) : 0
+    $('legalPkgDeptSharePct').value = src.dept_share_pct != null && src.dept_share_pct !== '' ? fmtPct(src.dept_share_pct) : ''
+    updateLegalPackageRatesPreview()
+  }
   openModal('legalPackageModal')
+}
+
+function updateLegalPackageRatesPreview() {
+  const el = $('legalPkgRatesPreview')
+  if (!el) return
+  const s = summarizeLegalPackages([{
+    contract_value: parseMoneyVal('legalPkgValue') || 0,
+    vat_pct: parseFloat($('legalPkgVatPct')?.value) || 0,
+    management_fee_pct: parseFloat($('legalPkgFeePct')?.value) || 0,
+  }])
+  const share = $('legalPkgDeptSharePct')?.value.trim()
+  const nf = (n) => new Intl.NumberFormat('vi-VN').format(n)
+  el.textContent = s.gross > 0
+    ? `GTHĐ trước VAT: ${nf(s.contractValue)} ₫ · Ngân sách gói: ${nf(s.budget)} ₫` +
+      (share !== '' && share != null ? ` · Về phòng: ${fmtPct(parseFloat(share) || 0)}% giá trị nghiệm thu trước VAT` : '')
+    : 'Nhập giá trị hợp đồng để xem GTHĐ trước VAT và ngân sách của gói.'
 }
 
 async function submitLegalPackageForm(ev) {
@@ -22245,6 +22289,13 @@ async function submitLegalPackageForm(ev) {
     contract_value: parseMoneyVal('legalPkgValue') || 0,
     contract_signed: $('legalPkgSigned')?.checked ? 1 : 0,
     package_type: 'blank',
+  }
+  if (currentUser?.role === 'system_admin' && $('legalPkgVatPct')) {
+    data.vat_pct = parseFloat($('legalPkgVatPct').value) || 0
+    data.management_fee_pct = parseFloat($('legalPkgFeePct').value) || 0
+    // Để trống = chưa nhập (null)
+    const share = $('legalPkgDeptSharePct').value.trim()
+    data.dept_share_pct = share === '' ? null : parseFloat(share)
   }
   try {
     let saved
@@ -25147,7 +25198,7 @@ function _legalPaymentReadRow(rowEl) {
     paid_date: field('paid_date') || null,
     invoice_number: field('invoice_number'),
     notes: field('notes'),
-    vat_pct: _legalProjectVatPct()
+    vat_pct: Number(field('vat_pct')) || 0
   }
 }
 
@@ -25423,11 +25474,15 @@ function _legalReorderPaymentPackageDom(rowEl) {
     else sheet.appendChild(r)
   })
 }
-function _legalProjectVatPct() {
-  const fromOverview = _legalOverviewData?.project?.vat_pct
-  if (fromOverview != null && fromOverview !== '') return Number(fromOverview) || 0
-  const project = (allProjects || []).find(p => Number(p.id) === Number(_legalCurrentProjectId))
-  return Number(project?.vat_pct) || 0
+// % VAT / % phí quản lý của một gói thầu; không thuộc gói nào thì lấy tỷ lệ quy đổi của dự án
+function _legalPackageRates(packageKey) {
+  const key = _legalPaymentNormPackageKey(packageKey)
+  const pkg = (_legalOverviewData?.packages || []).find(p => _legalPaymentNormPackageKey(p.id) === key)
+  const src = pkg || _legalOverviewData?.project || {}
+  return {
+    vat_pct: Number(src.vat_pct) || 0,
+    management_fee_pct: Number(src.management_fee_pct) || 0,
+  }
 }
 
 function _legalPaymentPackageLabel(packageKey) {
@@ -25497,7 +25552,7 @@ function _renderLegalPaymentSheetRow(p, packageKey, isNew, stt) {
       <input type="hidden" data-pfield="request_number" value="${escHtml(p.request_number || '')}">
       <input type="hidden" data-pfield="invoice_number" value="${escHtml(p.invoice_number || '')}">
       <input type="hidden" data-pfield="payment_phase" value="${escHtml(isNew ? '' : (p.payment_phase || ''))}">
-      <input type="hidden" data-pfield="vat_pct" value="${_legalProjectVatPct()}">
+      <input type="hidden" data-pfield="vat_pct" value="${!isNew && p.vat_pct != null ? Number(p.vat_pct) || 0 : _legalPackageRates(packageKey).vat_pct}">
       ${fields}
       <div class="legal-payment-sheet-cell legal-payment-sheet-booked" data-prole="booked">${bookedCell}</div>
       <div class="legal-payment-sheet-actions legal-payment-sheet-cell">${delBtn}</div>
@@ -25539,7 +25594,7 @@ function legalPaymentRefreshTotals() {
     card.querySelectorAll('.legal-payment-sheet-row').forEach(row => {
       const amount = Number(parseMoneyVal(row.querySelector('[data-pfield="amount"]'))) || 0
       const paid = Number(parseMoneyVal(row.querySelector('[data-pfield="paid_amount"]'))) || 0
-      const vat = _legalProjectVatPct()
+      const vat = Number(row.querySelector('[data-pfield="vat_pct"]')?.value) || 0
       const status = row.querySelector('[data-pfield="status"]')?.value || 'pending'
       const isNew = row.classList.contains('is-new')
       if (_legalPaymentCountsAsAcceptance(status)) {
@@ -25637,9 +25692,11 @@ function calcRevenueNet(amount, vatPct, feePct) {
 // ─── Preview doanh thu sau VAT + phí quản lý trong form thanh toán ───────────
 // - `amount`      = Giá trị nghiệm thu → tính DOANH THU vào sổ
 // - `paidAmount`  = Dòng tiền thực thu → hiển thị riêng, không tính doanh thu
+// % phí quản lý áp cho phiếu đang mở trong modal (theo gói thầu của phiếu)
+let _paymentModalFeePct = 0
+
 function updatePaymentRevenuePreview() {
-  const proj = _legalOverviewData?.project
-  const feePct = proj?.management_fee_pct || 0
+  const feePct = fmtPct(_paymentModalFeePct)
   const previewEl = $('paymentRevenuePreview')
   if (!previewEl) return
 
@@ -25726,7 +25783,9 @@ async function openPaymentModal() {
   $('paymentInvoiceNumber').value = ''
   $('paymentInvoiceDate').value = ''
   $('paymentNotes').value = ''
-  if ($('paymentVatPct')) $('paymentVatPct').value = '0'
+  const newRates = _legalPackageRates(_legalPaymentActivePackageId)
+  _paymentModalFeePct = newRates.management_fee_pct
+  if ($('paymentVatPct')) $('paymentVatPct').value = fmtPct(newRates.vat_pct)
   // populate legal item select
   _populatePaymentItemSelect(null)
   // Reset preview
@@ -25753,7 +25812,9 @@ async function editPayment(id) {
   $('paymentInvoiceNumber').value = payment.invoice_number || ''
   $('paymentInvoiceDate').value = payment.invoice_date || ''
   $('paymentNotes').value = payment.notes || ''
-  if ($('paymentVatPct')) $('paymentVatPct').value = payment.vat_pct != null ? payment.vat_pct : '0'
+  const editRates = _legalPackageRates(_legalPaymentResolvePackageId(payment))
+  _paymentModalFeePct = payment.fee_pct != null ? Number(payment.fee_pct) || 0 : editRates.management_fee_pct
+  if ($('paymentVatPct')) $('paymentVatPct').value = fmtPct(payment.vat_pct != null ? payment.vat_pct : editRates.vat_pct)
   _populatePaymentItemSelect(payment.legal_item_id)
   // Hiển thị preview doanh thu sau VAT + phí QL nếu có
   updatePaymentRevenuePreview()

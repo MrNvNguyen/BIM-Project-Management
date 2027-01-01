@@ -13,8 +13,12 @@ import {
   aggregatePaymentsBeforeVat,
   aggregateThreeMoney,
   amountExcludingVat,
-  contractValueBeforeVat,
   sumPendingBookedFromPayments,
+  summarizePackageRates,
+  normalizeRatePct,
+  paymentFeePct,
+  paymentPackageRateSql,
+  paymentPackageDeptShareSql,
   calendarMonthsOrFilter,
   calendarPairsSpan,
   computeBookedRevenue,
@@ -2370,9 +2374,10 @@ app.put('/api/projects/:id', authMiddleware, async (c) => {
     const id = parseInt(c.req.param('id'))
     const data = await c.req.json()
     delete data.contract_value
-    if (data.vat_pct !== undefined) {
-      data.vat_pct = Math.min(100, Math.max(0, parseFloat(data.vat_pct) || 0))
-    }
+    // % VAT, % phí quản lý, % DT về phòng khai theo từng gói thầu — không sửa trên dự án
+    delete data.vat_pct
+    delete data.management_fee_pct
+    delete data.dept_share_pct
     const user = c.get('user') as any
     // Only system_admin or project admin_id can edit
     const proj = await db.prepare('SELECT * FROM projects WHERE id = ?').bind(id).first() as any
@@ -2384,9 +2389,8 @@ app.put('/api/projects/:id', authMiddleware, async (c) => {
       if (!priority) return c.json({ error: 'Ưu tiên dự án không hợp lệ (high | medium | low)' }, 400)
       data.priority = priority
     }
-    if (data.dept_share_pct !== undefined) data.dept_share_pct = normalizeDeptSharePct(data.dept_share_pct)
     const allowedFields = user.role === 'system_admin'
-      ? ['code','name','description','client','project_type','status','start_date','end_date','management_fee_pct','vat_pct','dept_share_pct','location','admin_id','leader_id','progress','project_code_letter','priority']
+      ? ['code','name','description','client','project_type','status','start_date','end_date','location','admin_id','leader_id','progress','project_code_letter','priority']
       : ['name','description','client','project_type','status','start_date','end_date','location','leader_id','progress','project_code_letter','priority']
     if (data.code !== undefined && user.role === 'system_admin') {
       const codeNorm = String(data.code).trim()
@@ -2468,10 +2472,6 @@ app.put('/api/projects/:id', authMiddleware, async (c) => {
           }
         }
       } catch (_) { /* ignore email errors */ }
-    }
-
-    if (data.vat_pct !== undefined && Number(data.vat_pct) !== (Number(proj.vat_pct) || 0)) {
-      await applyProjectVatToPayments(db, id, user.id)
     }
 
     // Đồng bộ project_members khi đổi Project Admin / Project Leader
@@ -6119,9 +6119,9 @@ app.get('/api/revenues', authMiddleware, adminOnly, async (c) => {
         pq.amount                          AS paid_amount_original,
         -- Dòng tiền = số tiền thực đã thu (paid_amount từ payment_requests)
         COALESCE(pq.paid_amount, 0)         AS paid_amount,
-        p.management_fee_pct               AS fee_pct,
-        -- % doanh thu nghiệm thu về phòng — chỉ hiển thị, không tham gia tính ngân sách/lợi nhuận
-        p.dept_share_pct                   AS dept_share_pct,
+        COALESCE(pq.fee_pct, p.management_fee_pct) AS fee_pct,
+        -- % doanh thu nghiệm thu về phòng (theo gói thầu của phiếu) — chỉ hiển thị, không tham gia tính ngân sách/lợi nhuận
+        ${paymentPackageDeptShareSql('pq')}  AS dept_share_pct,
         COALESCE(pq.vat_pct, 0)            AS vat_pct
       FROM project_revenues pr
       JOIN projects p ON p.id = pr.project_id
@@ -6852,7 +6852,7 @@ app.get('/api/projects/:id/costs-revenue-summary', authMiddleware, adminOnly, as
       WHERE pr.project_id = ? AND pr.payment_status IN ('paid','partial') ${revDateFilter}
     `).bind(projectId).first() as any
     const pendingPayRows = await db.prepare(
-      `SELECT amount, COALESCE(vat_pct, 0) as vat_pct, request_date, status
+      `SELECT amount, COALESCE(vat_pct, 0) as vat_pct, fee_pct, request_date, status
        FROM payment_requests WHERE project_id = ? AND status = 'pending' AND amount > 0`
     ).bind(projectId).all()
     let pendOpts: { dateFrom?: string; dateTo?: string }
@@ -10839,7 +10839,7 @@ app.get('/api/finance/project/:id', authMiddleware, adminOnly, async (c) => {
         const revsR = await db.prepare(`SELECT SUM(CASE WHEN payment_status IN ('paid','partial') THEN amount ELSE 0 END) as total FROM project_revenues WHERE project_id = ? ${revDateFilter}`).bind(projectId).first() as any
         const feePctR = Number(project.management_fee_pct) || 0
         const pendingPayRowsR = await db.prepare(
-          `SELECT amount, COALESCE(vat_pct, 0) as vat_pct, request_date, status
+          `SELECT amount, COALESCE(vat_pct, 0) as vat_pct, fee_pct, request_date, status
            FROM payment_requests WHERE project_id = ? AND status = 'pending' AND amount > 0`
         ).bind(projectId).all()
         const pendStarts = monthPairsR.map(p => monthDateRange(p.year, p.month).start).sort()
@@ -10863,7 +10863,7 @@ app.get('/api/finance/project/:id', authMiddleware, adminOnly, async (c) => {
           if (!rd) continue
           if (rd < pendStarts[0] || rd > pendEndInc.toISOString().slice(0, 10)) continue
           const mk = rd.slice(0, 7)
-          const { bookedRevenue } = computeBookedRevenue(Number(row.amount) || 0, Number(row.vat_pct) || 0, feePctR)
+          const { bookedRevenue } = computeBookedRevenue(Number(row.amount) || 0, Number(row.vat_pct) || 0, paymentFeePct(row, feePctR))
           pendingByMonthR[mk] = (pendingByMonthR[mk] || 0) + bookedRevenue
         }
         const revTimelineMergedR = [...(revTimelineR.results as any[])]
@@ -10972,7 +10972,7 @@ app.get('/api/finance/project/:id', authMiddleware, adminOnly, async (c) => {
        FROM project_revenues WHERE project_id = ? ${revDateFilter}`
     ).bind(projectId).first() as any
     const pendingPayRowsFin = await db.prepare(
-      `SELECT amount, COALESCE(vat_pct, 0) as vat_pct, request_date, status
+      `SELECT amount, COALESCE(vat_pct, 0) as vat_pct, fee_pct, request_date, status
        FROM payment_requests WHERE project_id = ? AND status = 'pending' AND amount > 0`
     ).bind(projectId).all()
     const { pendingBooked: pendingBookedFin } = sumPendingBookedFromPayments(
@@ -11003,7 +11003,7 @@ app.get('/api/finance/project/:id', authMiddleware, adminOnly, async (c) => {
       if (!rd) continue
       if (rd < dateFrom || rd > revDateTo) continue
       const mk = rd.slice(0, 7)
-      const { bookedRevenue } = computeBookedRevenue(Number(row.amount) || 0, Number(row.vat_pct) || 0, feePctFin)
+      const { bookedRevenue } = computeBookedRevenue(Number(row.amount) || 0, Number(row.vat_pct) || 0, paymentFeePct(row, feePctFin))
       pendingByMonthFin[mk] = (pendingByMonthFin[mk] || 0) + bookedRevenue
     }
     const revenueTimeline = {
@@ -13749,6 +13749,37 @@ function legalPackageContractInput(data: any) {
   return { code, start_date: start, end_date: end, contract_value: contractValue, contract_signed }
 }
 
+type LegalPackageRates = { vat_pct: number; management_fee_pct: number; dept_share_pct: number | null }
+
+/** Tỷ lệ mặc định cho gói thầu mới: theo gói gần nhất của dự án, chưa có gói thì theo giá trị khai trên dự án. */
+async function defaultLegalPackageRates(db: D1Database, projectId: number): Promise<LegalPackageRates> {
+  const last = await db.prepare(
+    `SELECT vat_pct, management_fee_pct, dept_share_pct FROM legal_packages
+     WHERE project_id = ? ORDER BY sort_order DESC, id DESC LIMIT 1`
+  ).bind(projectId).first() as any
+  const src = last || await db.prepare(
+    'SELECT vat_pct, management_fee_pct, dept_share_pct FROM projects WHERE id = ?'
+  ).bind(projectId).first() as any
+  // Giá trị trên dự án có thể là tỷ lệ quy đổi lẻ → làm tròn 2 số lẻ khi dùng làm mặc định
+  const round2 = (n: number) => Math.round(n * 100) / 100
+  return {
+    vat_pct: round2(normalizeRatePct(src?.vat_pct)),
+    management_fee_pct: round2(normalizeRatePct(src?.management_fee_pct)),
+    dept_share_pct: normalizeDeptSharePct(src?.dept_share_pct),
+  }
+}
+
+/** Tỷ lệ do người dùng gửi lên cho gói thầu — chỉ system_admin được khai; trường nào không gửi thì bỏ qua. */
+function legalPackageRatesInput(user: any, body: any): Partial<LegalPackageRates> {
+  const out: Partial<LegalPackageRates> = {}
+  if (user?.role !== 'system_admin' || !body) return out
+  const has = (k: string) => Object.prototype.hasOwnProperty.call(body, k)
+  if (has('vat_pct')) out.vat_pct = normalizeRatePct(body.vat_pct)
+  if (has('management_fee_pct')) out.management_fee_pct = normalizeRatePct(body.management_fee_pct)
+  if (has('dept_share_pct')) out.dept_share_pct = normalizeDeptSharePct(body.dept_share_pct)
+  return out
+}
+
 // ── Legal cross-deployment sync (secret export + authenticated apply) ─────────
 
 function legalSyncExportAuthorized(c: { req: { header: (n: string) => string | undefined }; env: Bindings }): boolean {
@@ -13978,32 +14009,62 @@ app.get('/api/legal/package-counts', authMiddleware, async (c) => {
 
 
 async function syncProjectContractFromPackages(db: D1Database, projectId: number) {
-  const row = await db.prepare(`
-    SELECT
-      COALESCE((SELECT SUM(contract_value) FROM legal_packages WHERE project_id = ?), 0) AS gross,
-      COALESCE((SELECT vat_pct FROM projects WHERE id = ?), 0) AS vat_pct
-  `).bind(projectId, projectId).first() as { gross?: number; vat_pct?: number } | null
-  const packageGross = Number(row?.gross) || 0
-  const vatPct = Number(row?.vat_pct) || 0
-  const contractValue = contractValueBeforeVat(packageGross, vatPct)
-  await db.prepare(
-    'UPDATE projects SET contract_value = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
-  ).bind(contractValue, projectId).run()
-  return { contract_value: contractValue, package_gross: packageGross, vat_pct: vatPct }
+  // Mỗi gói thầu tự tách VAT và trừ phí quản lý theo tỷ lệ của nó; dự án = tổng các gói.
+  // projects.vat_pct / management_fee_pct lưu tỷ lệ quy đổi để mọi chỗ tính ngân sách
+  // (GTHĐ × (1 − phí QL)) ra đúng tổng ngân sách các gói.
+  const pkgs = await db.prepare(
+    'SELECT contract_value, vat_pct, management_fee_pct FROM legal_packages WHERE project_id = ?'
+  ).bind(projectId).all()
+  const sum = summarizePackageRates((pkgs.results || []) as any[])
+  if (sum.contract_value > 0) {
+    await db.prepare(
+      'UPDATE projects SET contract_value = ?, vat_pct = ?, management_fee_pct = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+    ).bind(sum.contract_value, sum.effective_vat_pct, sum.effective_fee_pct, projectId).run()
+  } else {
+    await db.prepare(
+      'UPDATE projects SET contract_value = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+    ).bind(sum.contract_value, projectId).run()
+  }
+  return {
+    contract_value: sum.contract_value,
+    package_gross: sum.package_gross,
+    vat_pct: sum.effective_vat_pct,
+    management_fee_pct: sum.effective_fee_pct,
+    project_budget: sum.budget,
+  }
 }
 
-async function applyProjectVatToPayments(db: D1Database, projectId: number, userId: number) {
-  const proj = await db.prepare(
-    'SELECT COALESCE(vat_pct, 0) AS vat_pct FROM projects WHERE id = ?'
-  ).bind(projectId).first() as { vat_pct?: number } | null
-  const vat = Math.min(100, Math.max(0, Number(proj?.vat_pct) || 0))
+/** Ghi % VAT và % phí quản lý của gói thầu chứa phiếu vào phiếu; trả về tỷ lệ đã áp. */
+async function applyPackageRatesToPayment(db: D1Database, paymentId: number) {
+  const row = await db.prepare(
+    `SELECT ${paymentPackageRateSql('pr', 'vat_pct')} AS want_vat,
+            ${paymentPackageRateSql('pr', 'management_fee_pct')} AS want_fee
+     FROM payment_requests pr WHERE pr.id = ?`
+  ).bind(paymentId).first() as { want_vat?: number; want_fee?: number } | null
+  const vat = normalizeRatePct(row?.want_vat)
+  const fee = normalizeRatePct(row?.want_fee)
+  await db.prepare('UPDATE payment_requests SET vat_pct = ?, fee_pct = ? WHERE id = ?')
+    .bind(vat, fee, paymentId).run()
+  return { vat_pct: vat, fee_pct: fee }
+}
+
+/** Sau khi tỷ lệ gói thầu đổi: cập nhật % VAT / % phí QL trên các phiếu của dự án và tính lại doanh thu vào sổ. */
+async function applyPackageRatesToProjectPayments(db: D1Database, projectId: number, userId: number) {
   const rows = await db.prepare(
-    'SELECT * FROM payment_requests WHERE project_id = ? AND COALESCE(vat_pct, 0) != ?'
-  ).bind(projectId, vat).all()
+    `SELECT pr.*,
+            ${paymentPackageRateSql('pr', 'vat_pct')} AS want_vat,
+            ${paymentPackageRateSql('pr', 'management_fee_pct')} AS want_fee
+     FROM payment_requests pr WHERE pr.project_id = ?`
+  ).bind(projectId).all()
   for (const raw of rows.results as any[]) {
+    const vat = normalizeRatePct(raw.want_vat)
+    const fee = normalizeRatePct(raw.want_fee)
+    const sameVat = Math.abs((Number(raw.vat_pct) || 0) - vat) < 1e-9
+    const sameFee = raw.fee_pct != null && Math.abs(Number(raw.fee_pct) - fee) < 1e-9
+    if (sameVat && sameFee) continue
     await db.prepare(
-      'UPDATE payment_requests SET vat_pct = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
-    ).bind(vat, raw.id).run()
+      'UPDATE payment_requests SET vat_pct = ?, fee_pct = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+    ).bind(vat, fee, raw.id).run()
     const revenueId = await syncPaymentToRevenue(db, {
       id: raw.id,
       project_id: projectId,
@@ -14018,6 +14079,7 @@ async function applyProjectVatToPayments(db: D1Database, projectId: number, user
       revenue_id: raw.revenue_id || null,
       notes: raw.notes || null,
       vat_pct: vat,
+      fee_pct: fee,
       request_date: raw.request_date || null,
       created_at: raw.created_at || null,
     }, userId)
@@ -14056,19 +14118,22 @@ app.post('/api/legal/:projectId/packages', authMiddleware, async (c) => {
       'SELECT MAX(sort_order) as mo FROM legal_packages WHERE project_id = ?'
     ).bind(projectId).first() as any
     const maxOrder = maxOrderRow?.mo || 0
+    const rates = { ...(await defaultLegalPackageRates(c.env.DB, projectId)), ...legalPackageRatesInput(user, body) }
     const pkgResult = await c.env.DB.prepare(
-      `INSERT INTO legal_packages (project_id, name, package_type, sort_order, code, start_date, end_date, contract_value, contract_signed)
-       VALUES (?,?,?,?,?,?,?,?,?)`
+      `INSERT INTO legal_packages (project_id, name, package_type, sort_order, code, start_date, end_date, contract_value, contract_signed,
+                                   vat_pct, management_fee_pct, dept_share_pct)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
     ).bind(
       projectId, name.trim(), package_type || 'custom', maxOrder + 1,
-      contract.code, contract.start_date, contract.end_date, contract.contract_value, contract.contract_signed
+      contract.code, contract.start_date, contract.end_date, contract.contract_value, contract.contract_signed,
+      rates.vat_pct, rates.management_fee_pct, rates.dept_share_pct
     ).run()
     const packageId = pkgResult.meta.last_row_id as number
     await insertLegalAuditLogs(
       c.env.DB,
       projectId,
       user.id,
-      auditPackageCreateEntries(name.trim(), contract),
+      auditPackageCreateEntries(name.trim(), { ...contract, ...rates }),
     )
     const synced = await syncProjectContractFromPackages(c.env.DB, projectId)
     return c.json({ success: true, id: packageId, name: name.trim(), blank: true, ...synced })
@@ -14115,6 +14180,11 @@ app.put('/api/legal/packages/:id', authMiddleware, async (c) => {
       sets.push('contract_signed=?')
       vals.push(legalPackageContractInput(body).contract_signed)
     }
+    const rateInput = signedOnly ? {} : legalPackageRatesInput(user, body)
+    for (const [col, val] of Object.entries(rateInput)) {
+      sets.push(`${col}=?`)
+      vals.push(val)
+    }
     vals.push(id)
     await c.env.DB.prepare(`UPDATE legal_packages SET ${sets.join(', ')} WHERE id=?`).bind(...vals).run()
     const auditLabel = String(body.name || '').trim() || String(pkgRow.name || '').trim() || 'Gói thầu'
@@ -14122,10 +14192,12 @@ app.put('/api/legal/packages/:id', authMiddleware, async (c) => {
       c.env.DB,
       pkg.project_id,
       user.id,
-      auditPackageUpdateEntries(auditLabel, pkgRow, body, legalPackageContractInput),
+      auditPackageUpdateEntries(auditLabel, pkgRow, body, legalPackageContractInput, rateInput),
     )
     if (signedOnly) return c.json({ success: true, contract_signed: legalPackageContractInput(body).contract_signed })
     const synced = await syncProjectContractFromPackages(c.env.DB, pkg.project_id)
+    // Tỷ lệ gói đổi → các phiếu thuộc gói lấy tỷ lệ mới và tính lại doanh thu vào sổ
+    if (Object.keys(rateInput).length) await applyPackageRatesToProjectPayments(c.env.DB, pkg.project_id, user.id)
     return c.json({ success: true, ...synced })
   } catch (e: any) { return c.json({ error: e.message }, 500) }
 })
@@ -14446,7 +14518,8 @@ app.get('/api/legal/:projectId/overview', authMiddleware, async (c) => {
 
     const core = await db.batch([
       db.prepare(
-        `SELECT id, project_id, name, package_type, sort_order, code, start_date, end_date, contract_value, contract_signed, notes
+        `SELECT id, project_id, name, package_type, sort_order, code, start_date, end_date, contract_value, contract_signed, notes,
+                vat_pct, management_fee_pct, dept_share_pct
          FROM legal_packages WHERE project_id = ? ORDER BY sort_order`
       ).bind(projectId),
       db.prepare(
@@ -14594,7 +14667,7 @@ app.get('/api/legal/:projectId/overview', authMiddleware, async (c) => {
       config,
       payments: shell ? null : (payments.results as any[]).map(pr => ({
         ...pr,
-        ...enrichPaymentMetrics(pr, (projectInfo as any)?.management_fee_pct || 0),
+        ...enrichPaymentMetrics(pr, paymentFeePct(pr, (projectInfo as any)?.management_fee_pct || 0)),
       })),
       minutes: shell ? null : minutes.results,
       project: projectInfo,
@@ -15439,7 +15512,7 @@ app.get('/api/legal/:projectId/payments', authMiddleware, async (c) => {
              li.stt as item_stt, li.title as item_title,
              ls.code as stage_code, lp.name as package_name,
              rv.id as revenue_synced_id,
-             p.management_fee_pct as fee_pct
+             COALESCE(pr.fee_pct, p.management_fee_pct) as fee_pct
       FROM payment_requests pr
       LEFT JOIN users u ON u.id = pr.created_by
       LEFT JOIN legal_items li ON li.id = pr.legal_item_id
@@ -15473,10 +15546,6 @@ app.post('/api/legal/:projectId/payments', authMiddleware, async (c) => {
             paid_amount, paid_date, invoice_number, invoice_date, payment_phase,
             legal_item_id, notes } = data
     if (!description) return c.json({ error: 'description required' }, 400)
-    const projVat = await c.env.DB.prepare(
-      'SELECT COALESCE(vat_pct, 0) AS vat_pct FROM projects WHERE id = ?'
-    ).bind(projectId).first() as { vat_pct?: number } | null
-    const vatPctVal = Math.min(100, Math.max(0, Number(projVat?.vat_pct) || 0))
     let packageId: number | null = data.package_id === '' || data.package_id == null
       ? null
       : parseInt(data.package_id, 10)
@@ -15488,7 +15557,7 @@ app.post('/api/legal/:projectId/payments', authMiddleware, async (c) => {
       if (!pkg) return c.json({ error: 'Gói thầu không thuộc dự án' }, 400)
     }
 
-    // Insert payment request. package_id chỉ để lọc sheet; không tham gia công thức tiền.
+    // Insert payment request. % VAT và % phí QL lấy theo gói thầu của phiếu (ghi ngay sau khi insert).
     const result = await c.env.DB.prepare(`
       INSERT INTO payment_requests
         (project_id, legal_item_id, package_id, request_number, description, request_date, amount, currency,
@@ -15499,9 +15568,10 @@ app.post('/api/legal/:projectId/payments', authMiddleware, async (c) => {
       request_date || null, amount || 0, currency || 'VND',
       status || 'pending', paid_amount || 0, paid_date || null,
       invoice_number || null, invoice_date || null, payment_phase || null,
-      notes || null, vatPctVal, user.id
+      notes || null, 0, user.id
     ).run()
     const paymentId = result.meta.last_row_id as number
+    const payRates = await applyPackageRatesToPayment(c.env.DB, paymentId)
 
     // Auto-sync revenue nếu cần
     const revenueId = await syncPaymentToRevenue(c.env.DB, {
@@ -15511,7 +15581,7 @@ app.post('/api/legal/:projectId/payments', authMiddleware, async (c) => {
       currency: currency || 'VND',
       paid_date: paid_date || null, invoice_number: invoice_number || null,
       payment_phase: payment_phase || null, status: status || 'pending',
-      revenue_id: null, notes: notes || null, vat_pct: vatPctVal,
+      revenue_id: null, notes: notes || null, vat_pct: payRates.vat_pct, fee_pct: payRates.fee_pct,
       request_date: request_date || null,
       created_at: null,
     }, user.id)
@@ -15587,21 +15657,19 @@ app.put('/api/legal/payments/:id', authMiddleware, async (c) => {
       data.package_id = packageId
     }
 
-    const projVat = await c.env.DB.prepare(
-      'SELECT COALESCE(vat_pct, 0) AS vat_pct FROM projects WHERE id = ?'
-    ).bind(current.project_id).first() as { vat_pct?: number } | null
-    data.vat_pct = Math.min(100, Math.max(0, Number(projVat?.vat_pct) || 0))
+    // % VAT / % phí QL không nhập trên phiếu — lấy theo gói thầu của phiếu sau khi lưu
+    delete data.vat_pct
+    delete data.fee_pct
 
     const fields = ['description', 'request_number', 'request_date', 'amount', 'currency',
                     'status', 'paid_amount', 'paid_date', 'invoice_number', 'invoice_date',
-                    'payment_phase', 'legal_item_id', 'package_id', 'notes', 'vat_pct']
+                    'payment_phase', 'legal_item_id', 'package_id', 'notes']
     const updates: string[] = []
     const values: any[] = []
     fields.forEach(f => {
       if (data[f] !== undefined) {
         updates.push(`${f} = ?`)
-        let v = data[f] === '' ? null : data[f]
-        if (f === 'vat_pct' && v != null) v = Math.min(100, Math.max(0, parseFloat(v) || 0))
+        const v = data[f] === '' ? null : data[f]
         values.push(v)
       }
     })
@@ -15609,6 +15677,7 @@ app.put('/api/legal/payments/:id', authMiddleware, async (c) => {
     updates.push('updated_at = CURRENT_TIMESTAMP')
     values.push(id)
     await c.env.DB.prepare(`UPDATE payment_requests SET ${updates.join(', ')} WHERE id = ?`).bind(...values).run()
+    const payRates = await applyPackageRatesToPayment(c.env.DB, id)
 
     // Merge current + new data để sync
     const merged = { ...current, ...Object.fromEntries(fields.map(f => [f, data[f] !== undefined ? (data[f] === '' ? null : data[f]) : current[f]])) }
@@ -15626,9 +15695,8 @@ app.put('/api/legal/payments/:id', authMiddleware, async (c) => {
       status: merged.status || 'pending',
       revenue_id: current.revenue_id || null,
       notes: merged.notes || null,
-      vat_pct: merged.vat_pct != null
-        ? Math.min(100, Math.max(0, parseFloat(merged.vat_pct) || 0))
-        : (current.vat_pct || 0),
+      vat_pct: payRates.vat_pct,
+      fee_pct: payRates.fee_pct,
       request_date: merged.request_date ?? current.request_date ?? null,
       created_at: current.created_at || null,
     }, user.id)
@@ -16071,6 +16139,7 @@ app.post('/api/legal/:projectId/resync-revenues', authMiddleware, adminOnly, asy
   const projectId = parseInt(c.req.param('projectId'))
   const user = c.get('user') as any
   try {
+    await applyPackageRatesToProjectPayments(c.env.DB, projectId, user.id)
     const payments = await c.env.DB.prepare(
       `SELECT * FROM payment_requests WHERE project_id = ?
        AND (status IN ('processing','partial','paid','pending','rejected') OR revenue_id IS NOT NULL)`
@@ -16088,6 +16157,7 @@ app.post('/api/legal/:projectId/resync-revenues', authMiddleware, adminOnly, asy
         payment_phase: p.payment_phase || null, status: p.status,
         revenue_id: p.revenue_id || null, notes: p.notes || null,
         vat_pct: p.vat_pct || 0,
+        fee_pct: p.fee_pct,
         request_date: p.request_date || null,
         created_at: p.created_at || null,
       }, user.id)
@@ -16150,7 +16220,7 @@ app.get('/api/finance/revenue-audit', authMiddleware, adminOnly, async (c) => {
     WHERE NOT EXISTS (SELECT 1 FROM payment_requests pr WHERE pr.revenue_id = rv.id)
   `).all()
   const payments = await db.prepare(`
-    SELECT pr.id, pr.project_id, pr.amount, pr.vat_pct, pr.revenue_id, p.management_fee_pct as fee_pct, rv.amount as booked
+    SELECT pr.id, pr.project_id, pr.amount, pr.vat_pct, pr.revenue_id, COALESCE(pr.fee_pct, p.management_fee_pct) as fee_pct, rv.amount as booked
     FROM payment_requests pr
     JOIN projects p ON p.id = pr.project_id
     LEFT JOIN project_revenues rv ON rv.id = pr.revenue_id
@@ -16315,10 +16385,15 @@ app.post('/api/legal/contracts-payments/import', authMiddleware, async (c) => {
       } else {
         const nextSort = (maxSortByProject.get(proj.id) || 0) + 1
         maxSortByProject.set(proj.id, nextSort)
+        const newPkgRates = await defaultLegalPackageRates(db, proj.id)
         const ins = await db.prepare(`
-          INSERT INTO legal_packages (project_id, name, package_type, sort_order, code, start_date, end_date, contract_value, contract_signed)
-          VALUES (?, ?, 'custom', ?, ?, ?, ?, ?, ?)
-        `).bind(proj.id, name, nextSort, code, start_date, end_date, contract_value, contract_signed).run()
+          INSERT INTO legal_packages (project_id, name, package_type, sort_order, code, start_date, end_date, contract_value, contract_signed,
+                                      vat_pct, management_fee_pct, dept_share_pct)
+          VALUES (?, ?, 'custom', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).bind(
+          proj.id, name, nextSort, code, start_date, end_date, contract_value, contract_signed,
+          newPkgRates.vat_pct, newPkgRates.management_fee_pct, newPkgRates.dept_share_pct
+        ).run()
         pkgByKey.set(key, ins.meta.last_row_id as number)
         packages_created++
       }
@@ -16373,12 +16448,12 @@ app.post('/api/legal/contracts-payments/import', authMiddleware, async (c) => {
           UPDATE payment_requests
           SET package_id = ?, payment_phase = ?, request_number = ?, description = ?,
               request_date = ?, amount = ?, status = ?, paid_amount = ?, paid_date = ?,
-              invoice_number = ?, invoice_date = ?, notes = ?, vat_pct = ?, updated_at = CURRENT_TIMESTAMP
+              invoice_number = ?, invoice_date = ?, notes = ?, updated_at = CURRENT_TIMESTAMP
           WHERE id = ?
         `).bind(
           packageId, payment_phase, request_number, description,
           request_date, amount, status, paid_amount, paid_date,
-          invoice_number, invoice_date, notes, proj.vat_pct, paymentId
+          invoice_number, invoice_date, notes, paymentId
         ).run()
         payments_updated++
       } else {
@@ -16395,12 +16470,13 @@ app.post('/api/legal/contracts-payments/import', authMiddleware, async (c) => {
         payByKey.set(key, { id: paymentId, revenue_id: null })
         payments_created++
       }
+      const impRates = await applyPackageRatesToPayment(db, paymentId)
 
       const syncedRevId = await syncPaymentToRevenue(db, {
         id: paymentId, project_id: proj.id, description,
         amount, paid_amount, currency: 'VND',
         paid_date, invoice_number, payment_phase, status,
-        revenue_id: revenueId, notes, vat_pct: proj.vat_pct,
+        revenue_id: revenueId, notes, vat_pct: impRates.vat_pct, fee_pct: impRates.fee_pct,
         request_date, created_at: null,
       }, user.id)
       if (syncedRevId && syncedRevId !== revenueId) {
@@ -20527,7 +20603,7 @@ app.get('/api/executive/projects/:id', authMiddleware, pmoAccess, async (c) => {
       pm_progress: project.progress || 0,
       payments: (payments.results as any[]).map(pr => ({
         ...pr,
-        ...enrichPaymentMetrics(pr, project.management_fee_pct || 0),
+        ...enrichPaymentMetrics(pr, paymentFeePct(pr, project.management_fee_pct || 0)),
       })),
       directives: directives.results,
       tasks_summary,
@@ -20748,7 +20824,7 @@ app.get('/api/executive/project-overview/:id', authMiddleware, pmoAccess, async 
     const recentPayments = await db.prepare(`
       SELECT pr.id, pr.request_number, pr.description, pr.payment_phase,
              pr.amount, pr.paid_amount, pr.status, pr.request_date, pr.paid_date,
-             COALESCE(pr.vat_pct, 0) as vat_pct,
+             COALESCE(pr.vat_pct, 0) as vat_pct, pr.fee_pct,
              li.stt as item_stt, li.title as item_title,
              lp.name as package_name, lp.package_type as package_type
       FROM payment_requests pr
@@ -20851,7 +20927,7 @@ app.get('/api/executive/project-overview/:id', authMiddleware, pmoAccess, async 
         invoiced_pct:    contractValue > 0 ? Math.round(totalInvoiced / contractValue * 100) : 0,
         recent_payments: (recentPayments.results as any[]).map(pr => ({
           ...pr,
-          ...enrichPaymentMetrics(pr, feePctExec),
+          ...enrichPaymentMetrics(pr, paymentFeePct(pr, feePctExec)),
         })),
         // Ngân sách / Doanh thu / Chi phí (tổng = trực tiếp + lương + chung phân bổ)
         budget:          budgetValue,
