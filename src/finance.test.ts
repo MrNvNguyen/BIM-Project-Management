@@ -21,6 +21,10 @@ import {
   enrichPaymentMetrics,
   enrichRevenueRow,
   normalizeDeptSharePct,
+  normalizeRatePct,
+  paymentFeePct,
+  paymentPackageRateSql,
+  summarizePackageRates,
   filterMlcMonths,
   monthDateRange,
   sumPendingBookedFromPayments,
@@ -49,7 +53,7 @@ function createSyncTestDb(feePct = 30, onPackage = true) {
         },
         async first() {
           if (sql.includes('management_fee_pct')) {
-            return { management_fee_pct: feePct }
+            return { management_fee_pct: feePct, fee_pct: feePct }
           }
           if (sql.includes('FROM payment_requests pr WHERE pr.id')) {
             return onPackage ? { ok: 1 } : null
@@ -628,5 +632,89 @@ describe('normalizeDeptSharePct', () => {
     expect(b.booked_revenue).toBe(a.booked_revenue)
     expect(b.amount_before_vat).toBe(a.amount_before_vat)
     expect((b as any).dept_share_pct).toBe(80)
+  })
+})
+
+describe('tỷ lệ theo gói thầu', () => {
+  it('normalizeRatePct chặn trong [0, 100], không hợp lệ → 0', () => {
+    expect(normalizeRatePct('8')).toBe(8)
+    expect(normalizeRatePct(-5)).toBe(0)
+    expect(normalizeRatePct(250)).toBe(100)
+    expect(normalizeRatePct('abc')).toBe(0)
+    expect(normalizeRatePct(null)).toBe(0)
+  })
+
+  it('một gói: giống công thức dự án cũ', () => {
+    const s = summarizePackageRates([{ contract_value: 113_879_000, vat_pct: 8, management_fee_pct: 5 }])
+    expect(s.package_gross).toBe(113_879_000)
+    expect(s.contract_value).toBe(contractValueBeforeVat(113_879_000, 8))
+    expect(s.budget).toBe(computeProjectBudget(s.contract_value, 5))
+    expect(s.effective_vat_pct).toBeCloseTo(8, 4)
+    expect(s.effective_fee_pct).toBeCloseTo(5, 4)
+  })
+
+  it('nhiều gói khác tỷ lệ: dự án = tổng từng gói, tỷ lệ quy đổi cho đúng tổng ngân sách', () => {
+    const pkgs = [
+      { contract_value: 1_080_000_000, vat_pct: 8, management_fee_pct: 10 },
+      { contract_value: 550_000_000, vat_pct: 10, management_fee_pct: 0 },
+      { contract_value: 333_333_333, vat_pct: 0, management_fee_pct: 7.5 },
+    ]
+    const s = summarizePackageRates(pkgs)
+    expect(s.contract_value).toBe(1_000_000_000 + 500_000_000 + 333_333_333)
+    expect(s.budget).toBe(900_000_000 + 500_000_000 + Math.round(333_333_333 * 0.925))
+    // Công thức ngân sách dùng chung toàn hệ thống phải ra đúng tổng ngân sách các gói
+    expect(computeProjectBudget(s.contract_value, s.effective_fee_pct)).toBe(s.budget)
+    expect(contractValueBeforeVat(s.package_gross, s.effective_vat_pct)).toBe(s.contract_value)
+  })
+
+  it('tỷ lệ quy đổi khớp tổng ngân sách với nhiều bộ số lẻ', () => {
+    let seed = 12345
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+    for (let i = 0; i < 300; i++) {
+      const pkgs = Array.from({ length: 1 + Math.floor(rnd() * 4) }, () => ({
+        contract_value: Math.round(rnd() * 5e9),
+        vat_pct: [0, 5, 8, 10][Math.floor(rnd() * 4)],
+        management_fee_pct: Math.round(rnd() * 300) / 10,
+      }))
+      const s = summarizePackageRates(pkgs)
+      expect(computeProjectBudget(s.contract_value, s.effective_fee_pct)).toBe(s.budget)
+    }
+  })
+
+  it('không có gói hoặc giá trị 0 → mọi thứ bằng 0', () => {
+    expect(summarizePackageRates([])).toEqual({
+      package_gross: 0, contract_value: 0, budget: 0, effective_vat_pct: 0, effective_fee_pct: 0,
+    })
+  })
+
+  it('paymentFeePct ưu tiên phí lưu trên phiếu, kể cả 0', () => {
+    expect(paymentFeePct({ fee_pct: 0 }, 12)).toBe(0)
+    expect(paymentFeePct({ fee_pct: 7 }, 12)).toBe(7)
+    expect(paymentFeePct({ fee_pct: null }, 12)).toBe(12)
+    expect(paymentFeePct({}, 12)).toBe(12)
+  })
+
+  it('sumPendingBookedFromPayments tính phí theo từng phiếu', () => {
+    const rows = [
+      { amount: 1_080_000, vat_pct: 8, fee_pct: 10, status: 'pending' },
+      { amount: 1_100_000, vat_pct: 10, fee_pct: 0, status: 'pending' },
+      { amount: 1_000_000, vat_pct: 0, status: 'pending' },
+    ]
+    const { pendingBooked } = sumPendingBookedFromPayments(rows, 20)
+    expect(pendingBooked).toBe(900_000 + 1_000_000 + 800_000)
+  })
+
+  it('syncPaymentToRevenue dùng phí của phiếu khi được truyền vào', async () => {
+    const harness = createSyncTestDb(30)
+    await syncPaymentToRevenue(harness.db, { ...basePayment, status: 'processing', fee_pct: 10 }, 1)
+    const { bookedRevenue } = computeBookedRevenue(basePayment.amount, basePayment.vat_pct ?? 0, 10)
+    expect([...harness.revenues.values()].pop()?.amount).toBe(bookedRevenue)
+  })
+
+  it('paymentPackageRateSql: gói gắn trực tiếp → gói của hạng mục → dự án', () => {
+    const sql = paymentPackageRateSql('pr', 'management_fee_pct').replace(/\s+/g, ' ')
+    expect(sql).toContain('lp.id = pr.package_id AND lp.project_id = pr.project_id')
+    expect(sql).toContain('li.id = pr.legal_item_id')
+    expect(sql).toContain('SELECT p.management_fee_pct FROM projects p WHERE p.id = pr.project_id')
   })
 })

@@ -29,6 +29,76 @@ export function contractValueBeforeVat(packageGrossTotal: number, vatPct: number
   return amountExcludingVat(packageGrossTotal, vatPct)
 }
 
+/** Chuẩn hóa một tỷ lệ % (VAT, phí quản lý): số trong [0, 100], không hợp lệ → 0. */
+export function normalizeRatePct(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : parseFloat(String(raw ?? ''))
+  if (!Number.isFinite(n)) return 0
+  return Math.min(100, Math.max(0, n))
+}
+
+export type PackageRateInput = {
+  contract_value?: number | null
+  vat_pct?: number | null
+  management_fee_pct?: number | null
+}
+
+/**
+ * Cộng các gói thầu thành số liệu dự án. Mỗi gói tự tách VAT và trừ phí quản lý theo tỷ lệ của nó:
+ *   GTHĐ gói = giá trị gói ÷ (1 + VAT gói) ; Ngân sách gói = GTHĐ gói × (1 − phí QL gói).
+ * effective_* là tỷ lệ quy đổi của cả dự án — để công thức cũ (GTHĐ × (1 − phí)) cho đúng tổng ngân sách.
+ */
+export function summarizePackageRates(packages: PackageRateInput[]): {
+  package_gross: number
+  contract_value: number
+  budget: number
+  effective_vat_pct: number
+  effective_fee_pct: number
+} {
+  let gross = 0
+  let contractValue = 0
+  let budget = 0
+  for (const p of packages) {
+    const g = Number(p.contract_value) || 0
+    const cv = contractValueBeforeVat(g, normalizeRatePct(p.vat_pct))
+    gross += g
+    contractValue += cv
+    budget += computeProjectBudget(cv, normalizeRatePct(p.management_fee_pct))
+  }
+  return {
+    package_gross: gross,
+    contract_value: contractValue,
+    budget,
+    effective_vat_pct: contractValue > 0 ? Math.max(0, (gross / contractValue - 1) * 100) : 0,
+    effective_fee_pct: contractValue > 0 ? Math.min(100, Math.max(0, (1 - budget / contractValue) * 100)) : 0,
+  }
+}
+
+/** id gói thầu của một phiếu thanh toán: gói gắn trực tiếp, không có thì gói của hạng mục pháp lý. */
+export function paymentPackageIdSql(alias: string): string {
+  return `COALESCE(
+    (SELECT lp.id FROM legal_packages lp
+      WHERE lp.id = ${alias}.package_id AND lp.project_id = ${alias}.project_id),
+    (SELECT lp.id FROM legal_items li
+      JOIN legal_stages ls ON ls.id = li.stage_id
+      JOIN legal_packages lp ON lp.id = ls.package_id AND lp.project_id = ${alias}.project_id
+      WHERE li.id = ${alias}.legal_item_id)
+  )`
+}
+
+/** Tỷ lệ của gói thầu chứa phiếu; phiếu không thuộc gói nào thì lấy giá trị khai trên dự án. */
+export function paymentPackageRateSql(alias: string, column: 'vat_pct' | 'management_fee_pct'): string {
+  return `COALESCE(
+    (SELECT lp.${column} FROM legal_packages lp WHERE lp.id = ${paymentPackageIdSql(alias)}),
+    (SELECT p.${column} FROM projects p WHERE p.id = ${alias}.project_id),
+    0
+  )`
+}
+
+/** % doanh thu về phòng của gói thầu chứa phiếu (NULL = chưa nhập). */
+export function paymentPackageDeptShareSql(alias: string): string {
+  return `(SELECT lp.dept_share_pct FROM legal_packages lp WHERE lp.id = ${paymentPackageIdSql(alias)})`
+}
+
 /** % Chi phí A khi phiếu chưa nhập. */
 export const LEGAL_COST_A_DEFAULT_PCT = 30
 
@@ -158,7 +228,7 @@ export function aggregateThreeMoney(
 
 /** DT vào sổ từ phiếu pending (amount>0) — dùng khi chưa có / thiếu project_revenues. */
 export function sumPendingBookedFromPayments(
-  rows: Array<{ amount?: number; vat_pct?: number | null; request_date?: string | null; status?: string }>,
+  rows: Array<{ amount?: number; vat_pct?: number | null; fee_pct?: number | null; request_date?: string | null; status?: string }>,
   feePct: number,
   opts?: { dateFrom?: string | null; dateTo?: string | null }
 ): { pendingBooked: number; pendingAcceptanceBeforeVat: number } {
@@ -176,12 +246,18 @@ export function sumPendingBookedFromPayments(
     const { amountBeforeVat, bookedRevenue } = computeBookedRevenue(
       Number(r.amount) || 0,
       Number(r.vat_pct) || 0,
-      feePct
+      paymentFeePct(r, feePct)
     )
     pendingBooked += bookedRevenue
     pendingAcceptanceBeforeVat += amountBeforeVat
   }
   return { pendingBooked, pendingAcceptanceBeforeVat }
+}
+
+/** Phí quản lý áp cho một phiếu: tỷ lệ lưu trên phiếu (theo gói thầu), chưa có thì dùng giá trị dự phòng. */
+export function paymentFeePct(row: { fee_pct?: number | null }, fallbackPct: number): number {
+  if (row.fee_pct != null && Number.isFinite(Number(row.fee_pct))) return Number(row.fee_pct)
+  return Number(fallbackPct) || 0
 }
 
 export function computeProjectBudget(contractValue: number, feePct: number): number {
@@ -363,6 +439,7 @@ export async function syncPaymentToRevenue(
     revenue_id: number | null
     notes: string | null
     vat_pct?: number | null
+    fee_pct?: number | null
     request_date?: string | null
     created_at?: string | null
   },
@@ -375,10 +452,17 @@ export async function syncPaymentToRevenue(
   const status = String(payment.status || '')
   const shouldSync = !!onPackage && rawAmount > 0 && REVENUE_BOOK_STATUSES.has(status)
 
-  const projRow = await db.prepare(
-    'SELECT management_fee_pct FROM projects WHERE id = ?'
-  ).bind(payment.project_id).first() as { management_fee_pct?: number } | null
-  const feePct = (projRow?.management_fee_pct || 0) as number
+  // Phí quản lý theo gói thầu của phiếu (lưu ở payment_requests.fee_pct); thiếu thì lấy của dự án
+  let feePct = 0
+  if (payment.fee_pct != null && Number.isFinite(Number(payment.fee_pct))) {
+    feePct = Number(payment.fee_pct)
+  } else {
+    const feeRow = await db.prepare(
+      `SELECT COALESCE(pr.fee_pct, p.management_fee_pct, 0) AS fee_pct
+       FROM payment_requests pr JOIN projects p ON p.id = pr.project_id WHERE pr.id = ?`
+    ).bind(payment.id).first() as { fee_pct?: number } | null
+    feePct = Number(feeRow?.fee_pct) || 0
+  }
   const vatPct = (payment.vat_pct != null ? payment.vat_pct : 0) as number
   const { amountBeforeVat, bookedRevenue: syncAmount } = computeBookedRevenue(rawAmount, vatPct, feePct)
 

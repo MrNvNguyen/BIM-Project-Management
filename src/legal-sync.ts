@@ -1,4 +1,4 @@
-import { syncPaymentToRevenue } from './finance'
+import { normalizeRatePct, syncPaymentToRevenue } from './finance'
 import { cronSecretMatches } from './status-mail'
 import type { FileEnv } from './storage'
 import { isR2Ref, parseDataUri, putR2, r2KeyFromRef } from './storage'
@@ -158,6 +158,35 @@ export async function buildLegalSyncProjectList(db: D1Database): Promise<LegalSy
   return (rows.results || []) as LegalSyncProjectListRow[]
 }
 
+/**
+ * Tỷ lệ của một gói trong bundle. Nguồn chưa có tỷ lệ theo gói (bản cũ) thì như trước đây:
+ * VAT lấy theo dự án nguồn, phí quản lý lấy theo dự án đích (localFeePct).
+ */
+export function bundlePackageRates(
+  bundle: Pick<LegalSyncBundle, 'project'>,
+  pkg: Record<string, unknown> | null | undefined,
+  localFeePct: number
+): { vat_pct: number; management_fee_pct: number } {
+  return {
+    vat_pct: normalizeRatePct(pkg?.vat_pct ?? bundle.project.vat_pct),
+    management_fee_pct: normalizeRatePct(pkg?.management_fee_pct ?? localFeePct),
+  }
+}
+
+/** Gói thầu chứa phiếu trong bundle: gói gắn trực tiếp, không có thì gói của hạng mục pháp lý. */
+export function bundlePaymentPackage(
+  bundle: Pick<LegalSyncBundle, 'packages' | 'stages' | 'items'>,
+  payment: Record<string, unknown>
+): Record<string, unknown> | null {
+  const byId = (rows: Record<string, unknown>[], id: unknown) =>
+    id == null ? null : rows.find(r => Number(r.id) === Number(id)) || null
+  const direct = byId(bundle.packages, payment.package_id)
+  if (direct) return direct
+  const item = byId(bundle.items, payment.legal_item_id)
+  const stage = item ? byId(bundle.stages, item.stage_id) : null
+  return stage ? byId(bundle.packages, stage.package_id) : null
+}
+
 export async function buildLegalSyncBundle(db: D1Database, projectId: number): Promise<LegalSyncBundle> {
   const proj = await db.prepare(
     `SELECT id, client, description, COALESCE(vat_pct, 0) AS vat_pct,
@@ -197,7 +226,7 @@ export async function buildLegalSyncBundle(db: D1Database, projectId: number): P
     'SELECT * FROM meeting_minutes_config WHERE project_id = ?'
   ).bind(projectId).first() as Record<string, unknown> | null
   const payments = await db.prepare(
-    'SELECT id, project_id, legal_item_id, package_id, request_number, description, request_date, amount, currency, status, paid_amount, paid_date, invoice_number, invoice_date, payment_phase, notes, vat_pct, created_by, created_at, updated_at FROM payment_requests WHERE project_id = ? ORDER BY id'
+    'SELECT id, project_id, legal_item_id, package_id, request_number, description, request_date, amount, currency, status, paid_amount, paid_date, invoice_number, invoice_date, payment_phase, notes, vat_pct, fee_pct, created_by, created_at, updated_at FROM payment_requests WHERE project_id = ? ORDER BY id'
   ).bind(projectId).all()
   const cost_a = await db.prepare(
     `SELECT c.* FROM legal_cost_a c
@@ -432,12 +461,17 @@ export async function applyLegalSyncBundle(opts: ApplyLegalSyncOptions): Promise
     return existing == null
   }
 
+  const localFeeRow = await db.prepare(
+    'SELECT management_fee_pct FROM projects WHERE id = ?'
+  ).bind(localProjectId).first() as { management_fee_pct?: number } | null
+  const localFeePct = Number(localFeeRow?.management_fee_pct) || 0
+
   for (const raw of bundle.packages) {
     const sourceId = Number(raw.id)
     if (!(await shouldInsert('package', sourceId))) continue
     const r = await db.prepare(
-      `INSERT INTO legal_packages (project_id, name, package_type, sort_order, notes, code, start_date, end_date, contract_value, contract_signed, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+      `INSERT INTO legal_packages (project_id, name, package_type, sort_order, notes, code, start_date, end_date, contract_value, contract_signed, vat_pct, management_fee_pct, dept_share_pct, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
     ).bind(
       localProjectId,
       raw.name,
@@ -448,7 +482,10 @@ export async function applyLegalSyncBundle(opts: ApplyLegalSyncOptions): Promise
       raw.start_date ?? null,
       raw.end_date ?? null,
       raw.contract_value ?? 0,
-      raw.contract_signed ?? 0
+      raw.contract_signed ?? 0,
+      bundlePackageRates(bundle, raw, localFeePct).vat_pct,
+      bundlePackageRates(bundle, raw, localFeePct).management_fee_pct,
+      raw.dept_share_pct ?? null
     ).run()
     await remember('package', sourceId, Number(r.meta.last_row_id))
   }
@@ -645,9 +682,15 @@ export async function applyLegalSyncBundle(opts: ApplyLegalSyncOptions): Promise
     }
     const itemLocal = raw.legal_item_id != null ? resolve('item', raw.legal_item_id as number) : null
     const pkgLocal = raw.package_id != null ? resolve('package', raw.package_id as number) : null
+    // % VAT / % phí QL của phiếu theo gói thầu chứa nó; gói không có tỷ lệ thì giữ giá trị trên phiếu nguồn
+    const srcPkg = bundlePaymentPackage(bundle, raw)
+    const payRates = bundlePackageRates(bundle, {
+      vat_pct: srcPkg?.vat_pct ?? raw.vat_pct,
+      management_fee_pct: srcPkg?.management_fee_pct ?? raw.fee_pct,
+    }, localFeePct)
     const r = await db.prepare(
-      `INSERT INTO payment_requests (project_id, legal_item_id, package_id, request_number, description, request_date, amount, currency, status, paid_amount, paid_date, invoice_number, invoice_date, payment_phase, notes, vat_pct, created_by, created_at, updated_at, revenue_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), CURRENT_TIMESTAMP, NULL)`
+      `INSERT INTO payment_requests (project_id, legal_item_id, package_id, request_number, description, request_date, amount, currency, status, paid_amount, paid_date, invoice_number, invoice_date, payment_phase, notes, vat_pct, fee_pct, created_by, created_at, updated_at, revenue_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), CURRENT_TIMESTAMP, NULL)`
     ).bind(
       localProjectId,
       itemLocal,
@@ -664,7 +707,8 @@ export async function applyLegalSyncBundle(opts: ApplyLegalSyncOptions): Promise
       raw.invoice_date ?? null,
       raw.payment_phase ?? null,
       raw.notes ?? null,
-      raw.vat_pct ?? bundle.project.vat_pct ?? 0,
+      payRates.vat_pct,
+      payRates.management_fee_pct,
       actorUserId,
       raw.created_at ?? null
     ).run()
@@ -686,7 +730,8 @@ export async function applyLegalSyncBundle(opts: ApplyLegalSyncOptions): Promise
       status: String(payRow.status || 'pending'),
       revenue_id: null,
       notes: (payRow.notes as string) || null,
-      vat_pct: payRow.vat_pct != null ? Number(payRow.vat_pct) : null,
+      vat_pct: payRates.vat_pct,
+      fee_pct: payRates.management_fee_pct,
       request_date: (payRow.request_date as string) || null,
       created_at: (payRow.created_at as string) || null,
     }, actorUserId)

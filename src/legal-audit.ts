@@ -215,8 +215,16 @@ export function auditPackageUpdateEntries(
     contract_value: number
     contract_signed: number
   },
+  rates: { vat_pct?: number; management_fee_pct?: number; dept_share_pct?: number | null } = {},
 ): LegalAuditEntry[] {
   const fields: Record<string, { old?: unknown; new?: unknown }> = {}
+  if (rates.vat_pct !== undefined) fields['% VAT'] = { old: before.vat_pct, new: rates.vat_pct }
+  if (rates.management_fee_pct !== undefined) {
+    fields['% Chi phí quản lý'] = { old: before.management_fee_pct, new: rates.management_fee_pct }
+  }
+  if (rates.dept_share_pct !== undefined) {
+    fields['% Doanh thu về phòng'] = { old: before.dept_share_pct, new: rates.dept_share_pct }
+  }
   if (Object.prototype.hasOwnProperty.call(body, 'name') && auditTextValue(body.name)) {
     fields['Tên gói thầu'] = { old: before.name, new: body.name }
   }
@@ -256,6 +264,9 @@ export function auditPackageCreateEntries(
     end_date: string | null
     contract_value: number
     contract_signed: number
+    vat_pct?: number
+    management_fee_pct?: number
+    dept_share_pct?: number | null
   },
 ): LegalAuditEntry[] {
   return buildFieldChangeEntries({
@@ -269,6 +280,9 @@ export function auditPackageCreateEntries(
       'Kết thúc': { new: contract.end_date },
       'Giá trị HĐ': { new: contract.contract_value },
       'Ký hợp đồng': { new: formatContractSignedForAudit(contract.contract_signed) },
+      ...(contract.vat_pct !== undefined ? { '% VAT': { new: contract.vat_pct } } : {}),
+      ...(contract.management_fee_pct !== undefined ? { '% Chi phí quản lý': { new: contract.management_fee_pct } } : {}),
+      ...(contract.dept_share_pct != null ? { '% Doanh thu về phòng': { new: contract.dept_share_pct } } : {}),
     },
   })
 }
