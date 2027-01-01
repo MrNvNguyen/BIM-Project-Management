@@ -22093,20 +22093,23 @@ function renderLegalProjectInfo() {
       ${legalPackageSignPickHtml(pkg.id, pkg.contract_signed)}
       <div class="sub">${escHtml(start)}</div>
       <div class="sub">${escHtml(end)}</div>
-      <div class="val">${dong(pkg.contract_value || 0)}${legalPackageRatesLine(pkg)}</div>
+      <div class="val">${dong(pkg.contract_value || 0)}</div>
+      ${legalPackageRateCells(pkg)}
       <div class="legal-pkg-actions">
         <button type="button" class="text-blue-400 hover:text-blue-300" title="Sửa" onclick="openLegalPackageForm(${pkg.id})"><i class="fas fa-pen"></i></button>
         <button type="button" class="text-red-400 hover:text-red-300" title="Xóa" onclick="confirmDeleteLegalPackage(${pkg.id})"><i class="fas fa-trash"></i></button>
       </div>
     </div>`
   }).join('')
-  const sheet = packages.length ? `<div class="legal-pkg-sheet">
+  const showRates = currentUser?.role === 'system_admin'
+  const sheet = packages.length ? `<div class="legal-pkg-sheet${showRates ? ' with-rates' : ''}">
     <div class="legal-pkg-sheet-head">
       <span>Gói thầu</span>
       <span>Ký hợp đồng</span>
       <span>Ngày ký</span>
       <span>Kết thúc</span>
       <span class="num">Giá trị HĐ</span>
+      ${showRates ? '<span class="num">% VAT</span><span class="num">% Phí QL</span><span class="num">% Về phòng</span>' : ''}
       <span></span>
     </div>
     ${rows}
@@ -22126,7 +22129,7 @@ function renderLegalProjectInfo() {
           <div class="v">${packages.length ? dong(pkgSum.budget) : '—'}</div>
           <div class="f">= tổng ngân sách các gói thầu (GTHĐ gói × (1 − % phí QL của gói))</div>
         </div>
-        <p class="note"><i class="fas fa-info-circle mr-1"></i>% VAT, % chi phí quản lý và % doanh thu về phòng khai theo từng gói thầu: bấm nút Sửa ở gói thầu bên dưới.</p>
+        <p class="note"><i class="fas fa-info-circle mr-1"></i>% VAT, % chi phí quản lý và % doanh thu về phòng khai theo từng gói thầu: nhập trực tiếp ở các cột của danh sách gói thầu bên dưới.</p>
       </div>` : ''
   el.innerHTML = `
     <div class="card mb-4">
@@ -22167,11 +22170,51 @@ function renderLegalProjectInfo() {
   }
 }
 
-// Dòng tỷ lệ dưới giá trị gói thầu — chỉ system_admin thấy (cùng quyền với việc khai tỷ lệ)
-function legalPackageRatesLine(pkg) {
+// Ba cột tỷ lệ nhập trực tiếp trên danh sách gói thầu — chỉ system_admin thấy (cùng quyền với việc khai tỷ lệ)
+function legalPackageRateCells(pkg) {
   if (currentUser?.role !== 'system_admin') return ''
-  const dept = pkg.dept_share_pct == null || pkg.dept_share_pct === '' ? '—' : fmtPct(pkg.dept_share_pct) + '%'
-  return `<div class="legal-pkg-rates">VAT ${fmtPct(pkg.vat_pct)}% · Phí QL ${fmtPct(pkg.management_fee_pct)}% · Về phòng ${dept}</div>`
+  const cell = (field, label, val) => `<div><input type="number" class="legal-pkg-rate-input" min="0" max="100" step="0.01"
+    value="${val == null || val === '' ? '' : fmtPct(val)}" placeholder="${field === 'dept_share_pct' ? '—' : '0'}"
+    title="${label}" aria-label="${label}"
+    onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur()}"
+    onchange="saveLegalPackageRate(${Number(pkg.id)}, '${field}', this)"></div>`
+  return cell('vat_pct', '% VAT của gói', pkg.vat_pct)
+    + cell('management_fee_pct', '% Chi phí quản lý của gói', pkg.management_fee_pct)
+    + cell('dept_share_pct', '% Doanh thu về phòng của gói', pkg.dept_share_pct)
+}
+
+// Lưu một tỷ lệ của gói ngay khi rời ô; doanh thu các phiếu thuộc gói được tính lại ở máy chủ
+async function saveLegalPackageRate(pkgId, field, input) {
+  const pkg = (_legalOverviewData?.packages || []).find(p => Number(p.id) === Number(pkgId))
+  if (!pkg) return
+  const raw = String(input.value).trim()
+  let value = raw === '' ? (field === 'dept_share_pct' ? null : 0) : parseFloat(raw)
+  if (value != null && (!Number.isFinite(value) || value < 0 || value > 100)) {
+    toast('Tỷ lệ phải nằm trong khoảng 0–100', 'warning')
+    renderLegalProjectInfo()
+    return
+  }
+  const prev = pkg[field] == null || pkg[field] === '' ? null : Number(pkg[field])
+  if (prev === value || (prev == null && value === 0 && field !== 'dept_share_pct')) return
+  input.disabled = true
+  try {
+    const saved = await api(`/legal/packages/${pkgId}`, { method: 'PUT', data: { name: pkg.name, [field]: value } })
+    pkg[field] = value
+    _applyProjectContractSync(_legalCurrentProjectId, saved)
+    // Vẽ lại ô tổng hợp (GTHĐ trước VAT, ngân sách) nhưng giữ ô đang nhập kế tiếp
+    const active = document.activeElement
+    const next = active?.classList?.contains('legal-pkg-rate-input')
+      ? [...document.querySelectorAll('.legal-pkg-rate-input')].indexOf(active) : -1
+    renderLegalProjectInfo()
+    if (next >= 0) {
+      const el = document.querySelectorAll('.legal-pkg-rate-input')[next]
+      if (el) { el.focus(); el.select() }
+    }
+    toast('Đã lưu tỷ lệ gói thầu', 'success')
+  } catch (e) {
+    renderLegalProjectInfo()
+    toast('Không lưu được tỷ lệ: ' + (e.response?.data?.error || e.message), 'error')
+  }
 }
 
 function legalPackageSignPickHtml(pkgId, signed) {

@@ -285,7 +285,6 @@
     .badge-high { background: #fef3c7; color: #92400e; }
     .badge-urgent { background: #fee2e2; color: #991b1b; }
     .badge-active { background: #dcfce7; color: #15803d; }
-    .legal-pkg-rates { font-size: 11px; font-weight: 400; color: #9ca3af; margin-top: 2px; white-space: nowrap; }
     select.proj-status-quick { cursor: pointer; outline: none; font-weight: 600; padding-right: 4px; }
     select.proj-status-quick:hover { filter: brightness(1.08); }
     select.proj-status-quick option { background: #fff; color: #111827; }
@@ -2174,8 +2173,18 @@
       background: var(--shell-table-head-bg);
       border-bottom: 1px solid var(--shell-border);
     }
+    .legal-pkg-sheet.with-rates .legal-pkg-sheet-head,
+    .legal-pkg-sheet.with-rates .legal-pkg-row {
+      grid-template-columns: minmax(180px, 1.8fr) 168px 108px 108px minmax(128px, 0.9fr) 84px 84px 84px 64px;
+    }
     .legal-pkg-sheet-head .num,
     .legal-pkg-row .val { text-align: right; }
+    .legal-pkg-rate-input {
+      width: 100%; padding: 5px 8px; border-radius: 8px; text-align: right; font-size: 13px; font-weight: 600;
+      border: 1px solid var(--shell-border); background: var(--shell-bg, transparent); color: var(--shell-text);
+    }
+    .legal-pkg-rate-input:focus { outline: none; border-color: #34d399; }
+    .legal-pkg-rate-input:disabled { opacity: .6; }
     .legal-pkg-row { border-bottom: 1px solid var(--shell-border); background: transparent; }
     .legal-pkg-row:last-child { border-bottom: 0; }
     .legal-pkg-row:hover { background: var(--shell-row-hover); }
@@ -3378,6 +3387,8 @@
       .legal-pkg-sheet { overflow-x: auto; }
       .legal-pkg-sheet-head,
       .legal-pkg-row { min-width: 760px; }
+      .legal-pkg-sheet.with-rates .legal-pkg-sheet-head,
+      .legal-pkg-sheet.with-rates .legal-pkg-row { min-width: 1040px; }
       #page-dashboard .grid,
       #page-tasks .grid { min-width: 0; }
     }
@@ -9664,7 +9675,7 @@
 </div>
 
 <!-- Zoom prevention + chart resize handler -->
-<script src="/static/app.js?v=20261231i"></script>
+<script src="/static/app.js?v=20261231j"></script>
 <script src="/static/modules/assets.js?v=20261230a"></script>
 <script src="/static/design-hstk.js?v=20261008h"></script>
 <script>
