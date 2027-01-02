@@ -8805,7 +8805,7 @@ async function loadTimesheets() {
     // Đếm ngày nghỉ: full leave = 1 ngày, half_day = 0.5 ngày
     const leaveDays = allTimesheets.reduce((sum, t) => {
       if (!t.day_type || t.day_type === 'work' || t.day_type === 'business_trip') return sum
-      if (t.day_type === 'half_day_am' || t.day_type === 'half_day_pm') return sum + 0.5
+      if (isHalfDayType(t.day_type)) return sum + 0.5
       return sum + 1  // annual_leave, sick_leave, holiday, etc.
     }, 0)
     const totalReg = apiSummary ? (apiSummary.total_regular_hours || 0)
@@ -9107,7 +9107,7 @@ function renderTimesheetTable(timesheets, apiSummary = null) {
   if (filterLeaveEl) {
     const leaveCount = timesheets.reduce((sum, t) => {
       if (!t.day_type || t.day_type === 'work' || t.day_type === 'business_trip') return sum
-      if (t.day_type === 'half_day_am' || t.day_type === 'half_day_pm') return sum + 0.5
+      if (isHalfDayType(t.day_type)) return sum + 0.5
       return sum + 1
     }, 0)
     filterLeaveEl.textContent = leaveCount
@@ -9140,6 +9140,8 @@ function renderTsRows() {
     work:         { label: 'Làm việc',      cls: 'bg-blue-50 text-blue-700',   icon: '🏢' },
     half_day_am:  { label: 'Nghỉ ½ sáng',  cls: 'bg-sky-50 text-sky-700',     icon: '🌅' },
     half_day_pm:  { label: 'Nghỉ ½ chiều', cls: 'bg-sky-50 text-sky-700',     icon: '🌆' },
+    half_day_unpaid_am: { label: 'KLương ½ sáng',  cls: 'bg-red-50 text-red-700', icon: '💸' },
+    half_day_unpaid_pm: { label: 'KLương ½ chiều', cls: 'bg-red-50 text-red-700', icon: '💸' },
     annual_leave: { label: 'Phép năm',      cls: 'bg-green-50 text-green-700', icon: '🌴' },
     unpaid_leave: { label: 'KLương',        cls: 'bg-red-50 text-red-700',     icon: '💸' },
     holiday:      { label: 'Nghỉ lễ',      cls: 'bg-purple-50 text-purple-700',icon: '🎉' },
@@ -9181,8 +9183,8 @@ function renderTsRows() {
 
     const dt   = dayTypeInfo[t.day_type || 'work'] || dayTypeInfo.work
     // Full leave = no project/hours; half_day = has project/hours, just highlight differently
-    const isFullLeaveRow = !['work','half_day_am','half_day_pm','business_trip'].includes(t.day_type || 'work')
-    const isHalfDayRow   = t.day_type === 'half_day_am' || t.day_type === 'half_day_pm'
+    const isFullLeaveRow = !['work','half_day_am','half_day_pm','half_day_unpaid_am','half_day_unpaid_pm','business_trip'].includes(t.day_type || 'work')
+    const isHalfDayRow   = isHalfDayType(t.day_type)
     const isLeaveRow     = isFullLeaveRow  // backward compat variable (row highlight)
 
     // Weekend highlight: detect day-of-week from work_date
@@ -9286,7 +9288,7 @@ function renderTsMobileCards(pageData, opts = {}) {
     const canSubmit    = isOwner && (isDraft || isRejected)
     const canApproveBt = canApprove && isSubmitted
     const canRejectBt  = canApprove && isSubmitted
-    const isFullLeaveRow = !['work','half_day_am','half_day_pm','business_trip'].includes(t.day_type || 'work')
+    const isFullLeaveRow = !['work','half_day_am','half_day_pm','half_day_unpaid_am','half_day_unpaid_pm','business_trip'].includes(t.day_type || 'work')
     const hours = isFullLeaveRow ? '0h' : `${(t.regular_hours || 0) + (t.overtime_hours || 0)}h`
     const hoursDetail = isFullLeaveRow ? 'Nghỉ' : `HC ${t.regular_hours || 0}h · OT ${t.overtime_hours || 0}h`
     return `<div class="mobile-list-card">
@@ -9905,7 +9907,7 @@ async function openTimesheetModal(tsId = null) {
     } else {
       const _usedToday = allTimesheets.filter(t =>
         t.work_date === today() && t.user_id === (targetUid || currentUser.id) &&
-        ['work','half_day_am','half_day_pm','business_trip'].includes(t.day_type || 'work')
+        ['work','half_day_am','half_day_pm','half_day_unpaid_am','half_day_unpaid_pm','business_trip'].includes(t.day_type || 'work')
       ).reduce((s, t) => s + (t.regular_hours || 0), 0)
       const _remToday = Math.max(0, 8 - _usedToday)
       if ($('tsRegularHours')) $('tsRegularHours').value = _remToday
@@ -9919,8 +9921,8 @@ function tsDayTypeChanged() {
   const workFields  = document.getElementById('tsWorkFields')
   const leaveNotice = document.getElementById('tsLeaveNotice')
   const leaveText   = document.getElementById('tsLeaveNoticeText')
-  const isLeave = !['work','half_day_am','half_day_pm','business_trip'].includes(dayType)
-  const isHalf  = dayType === 'half_day_am' || dayType === 'half_day_pm'
+  const isLeave = !['work','half_day_am','half_day_pm','half_day_unpaid_am','half_day_unpaid_pm','business_trip'].includes(dayType)
+  const isHalf  = isHalfDayType(dayType)
 
   if (workFields)  workFields.style.display  = isLeave ? 'none' : ''
   // Ẩn hạng mục khi chọn ngày nghỉ hoàn toàn
@@ -9932,6 +9934,8 @@ function tsDayTypeChanged() {
       const labels = {
         half_day_am:   '🌅 Nghỉ nửa ngày (sáng) — giờ HC còn lại 4h. Vẫn khai báo dự án/task cho buổi làm việc.',
         half_day_pm:   '🌆 Nghỉ nửa ngày (chiều) — giờ HC còn lại 4h. Vẫn khai báo dự án/task cho buổi làm việc.',
+        half_day_unpaid_am: '💸 Nghỉ nửa ngày không lương (sáng) — giờ HC còn lại 4h, trừ 0.5 ngày lương. Vẫn khai báo dự án/task cho buổi làm việc.',
+        half_day_unpaid_pm: '💸 Nghỉ nửa ngày không lương (chiều) — giờ HC còn lại 4h, trừ 0.5 ngày lương. Vẫn khai báo dự án/task cho buổi làm việc.',
         annual_leave:  '🌴 Nghỉ phép năm — giờ công ghi nhận 0h, được tính vào phép năm.',
         unpaid_leave:  '💸 Nghỉ không lương — giờ công ghi nhận 0h, không tính lương ngày này.',
         holiday:       '🎉 Nghỉ lễ — giờ công ghi nhận 0h.',
@@ -10265,14 +10269,14 @@ function _isSaturdayIso(iso) {
 /** Giờ mặc định theo ngày: CN → OT 8h / HC 0; nửa ngày → HC 4; còn lại HC 8. */
 function _defaultHoursForDate(iso, dayType) {
   if (_isSundayIso(iso)) return { reg: 0, ot: 8 }
-  if (dayType === 'half_day_am' || dayType === 'half_day_pm') return { reg: 4, ot: 0 }
+  if (isHalfDayType(dayType)) return { reg: 4, ot: 0 }
   return { reg: 8, ot: 0 }
 }
 
 function _isTsWeekPerDayMode() {
   if ($('tsId')?.value) return false
   const dayType = $('tsDayType')?.value || 'work'
-  const isLeave = !['work', 'half_day_am', 'half_day_pm', 'business_trip'].includes(dayType)
+  const isLeave = !['work', 'half_day_am', 'half_day_pm', 'half_day_unpaid_am', 'half_day_unpaid_pm', 'business_trip'].includes(dayType)
   if (isLeave) return false
   return _getSelectedWeekDates().length > 1
 }
@@ -10457,7 +10461,7 @@ function _weekDayRemainingHours(iso) {
   const st = _ensureWeekDayState(iso)
   const dayType = $('tsDayType')?.value || 'work'
   const isSun = _isSundayIso(iso)
-  const dayCap = isSun ? 0 : ((dayType === 'half_day_am' || dayType === 'half_day_pm') ? 4 : 8)
+  const dayCap = isSun ? 0 : ((isHalfDayType(dayType)) ? 4 : 8)
   const otCap = 8
   let usedReg = 0, usedOt = 0
   ;(st.lines || []).forEach(l => {
@@ -10656,7 +10660,7 @@ function _syncTsWeekDayEntriesUI() {
   const entries = $('tsWeekDayEntries')
   const work = $('tsWorkFields')
   const dayType = $('tsDayType')?.value || 'work'
-  const isLeave = !['work', 'half_day_am', 'half_day_pm', 'business_trip'].includes(dayType)
+  const isLeave = !['work', 'half_day_am', 'half_day_pm', 'half_day_unpaid_am', 'half_day_unpaid_pm', 'business_trip'].includes(dayType)
   const modalBox = document.querySelector('#timesheetModal .modal')
 
   if (entries) entries.style.display = perDay ? '' : 'none'
@@ -10754,7 +10758,7 @@ async function _applyTsWeekAssignment(workDate, userId) {
   if ($('tsId')?.value) return
   if (!workDate) return
   const dayType = $('tsDayType')?.value || 'work'
-  if (!['work', 'half_day_am', 'half_day_pm', 'business_trip'].includes(dayType)) return
+  if (!['work', 'half_day_am', 'half_day_pm', 'half_day_unpaid_am', 'half_day_unpaid_pm', 'business_trip'].includes(dayType)) return
   const token = ++_tsWeekAssignToken
   let row
   try {
@@ -10974,7 +10978,7 @@ async function _updateTsDateHint(selectedDate, excludeTimesheetId = null, overri
       t.work_date === selectedDate &&
       t.user_id   === userId &&
       (excludeTimesheetId == null || t.id !== excludeTimesheetId) &&
-      ['work','half_day_am','half_day_pm','business_trip'].includes(t.day_type || 'work') &&
+      ['work','half_day_am','half_day_pm','half_day_unpaid_am','half_day_unpaid_pm','business_trip'].includes(t.day_type || 'work') &&
       t.project_id
     )
     usedReg = sameDay.reduce((s, t) => s + (t.regular_hours || 0), 0)
@@ -10982,7 +10986,7 @@ async function _updateTsDateHint(selectedDate, excludeTimesheetId = null, overri
     if (_isSundayIso(selectedDate)) {
       dayCap = 0
     } else {
-      const isHalf = dayType === 'half_day_am' || dayType === 'half_day_pm'
+      const isHalf = isHalfDayType(dayType)
       dayCap = isHalf ? 4 : 8
     }
     remaining = Math.max(0, dayCap - usedReg)
@@ -11061,7 +11065,7 @@ async function _updateTsDateHint(selectedDate, excludeTimesheetId = null, overri
     t.work_date === selectedDate &&
     t.user_id   === userId &&
     (excludeTimesheetId == null || t.id !== excludeTimesheetId) &&
-    ['work','half_day_am','half_day_pm','business_trip'].includes(t.day_type || 'work') &&
+    ['work','half_day_am','half_day_pm','half_day_unpaid_am','half_day_unpaid_pm','business_trip'].includes(t.day_type || 'work') &&
     t.project_id
   )
 
@@ -11343,7 +11347,7 @@ $('tsForm').addEventListener('submit', async (e) => {
 
   const dayType = $('tsDayType')?.value || 'work'
   // half_day_am / half_day_pm vẫn là ngày làm việc (có dự án/task/giờ)
-  const isLeaveDay = !['work','half_day_am','half_day_pm','business_trip'].includes(dayType)
+  const isLeaveDay = !['work','half_day_am','half_day_pm','half_day_unpaid_am','half_day_unpaid_pm','business_trip'].includes(dayType)
 
   // Ngày đích: checkbox tuần (create-only) hoặc #tsDate
   let selectedDates = id ? [$('tsDate').value] : _getSelectedWeekDates()
@@ -11447,7 +11451,7 @@ $('tsForm').addEventListener('submit', async (e) => {
             t.work_date === workDate &&
             t.user_id   === userId &&
             (editingId == null || t.id !== editingId) &&
-            ['work','half_day_am','half_day_pm','business_trip'].includes(t.day_type || 'work') &&
+            ['work','half_day_am','half_day_pm','half_day_unpaid_am','half_day_unpaid_pm','business_trip'].includes(t.day_type || 'work') &&
             t.project_id
           )
           .reduce((s, t) => s + (t.regular_hours || 0), 0)
@@ -11456,12 +11460,12 @@ $('tsForm').addEventListener('submit', async (e) => {
             t.work_date === workDate &&
             t.user_id   === userId &&
             (editingId == null || t.id !== editingId) &&
-            ['work','half_day_am','half_day_pm','business_trip'].includes(t.day_type || 'work') &&
+            ['work','half_day_am','half_day_pm','half_day_unpaid_am','half_day_unpaid_pm','business_trip'].includes(t.day_type || 'work') &&
             t.project_id
           )
           .reduce((s, t) => s + (t.overtime_hours || 0), 0)
         if (_isSundayIso(workDate)) dayCap = 0
-        else dayCap = (dayType === 'half_day_am' || dayType === 'half_day_pm') ? 4 : 8
+        else dayCap = (isHalfDayType(dayType)) ? 4 : 8
         remaining = Math.max(0, dayCap - usedReg)
         remainingOt = Math.max(0, 8 - usedOt)
       }
@@ -11611,7 +11615,7 @@ $('tsForm').addEventListener('submit', async (e) => {
       data.work_date = selectedDates[0] || data.work_date
       result = await api('/timesheets', { method: 'post', data })
       // Backend returns action: 'updated' if it auto-updated an existing record
-      const leaveLabels = { half_day_am: 'Nghỉ nửa ngày (sáng)', half_day_pm: 'Nghỉ nửa ngày (chiều)', annual_leave: 'Nghỉ phép năm', unpaid_leave: 'Nghỉ không lương', holiday: 'Nghỉ lễ', sick_leave: 'Nghỉ ốm', compensatory: 'Nghỉ bù', business_trip: 'Đi công tác' }
+      const leaveLabels = { half_day_am: 'Nghỉ nửa ngày (sáng)', half_day_pm: 'Nghỉ nửa ngày (chiều)', half_day_unpaid_am: 'Nghỉ nửa ngày không lương (sáng)', half_day_unpaid_pm: 'Nghỉ nửa ngày không lương (chiều)', annual_leave: 'Nghỉ phép năm', unpaid_leave: 'Nghỉ không lương', holiday: 'Nghỉ lễ', sick_leave: 'Nghỉ ốm', compensatory: 'Nghỉ bù', business_trip: 'Đi công tác' }
       if (result && result.action === 'updated') {
         toast('✅ Đã cập nhật timesheet cho ngày này (đã tồn tại)', 'success')
       } else if (data.day_type && !['work'].includes(data.day_type)) {
@@ -28249,14 +28253,21 @@ async function exportCostBreakdownExcel() {
 // LEAVE REQUESTS MODULE — Đăng ký nghỉ phép
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// Nghỉ nửa ngày (tính phép hoặc không lương): 0.5 ngày, chỉ 1 ngày, vẫn khai công buổi còn lại
+function isHalfDayType(t) {
+  return t === 'half_day_am' || t === 'half_day_pm' || t === 'half_day_unpaid_am' || t === 'half_day_unpaid_pm'
+}
+
 const LEAVE_TYPE_CONFIG = {
   annual_leave:  { label: 'Nghỉ phép năm',        icon: '🌴', cls: 'bg-green-100 text-green-700',   hint: 'Nghỉ phép năm theo quy định — được tính vào quota phép năm của bạn.' },
   sick_leave:    { label: 'Nghỉ ốm',              icon: '🤒', cls: 'bg-orange-100 text-orange-700',  hint: 'Nghỉ ốm ≤ 3 ngày: tính vào quota phép năm. Nghỉ ốm > 3 ngày liên tiếp: được miễn trừ, không trừ phép năm.' },
   unpaid_leave:  { label: 'Nghỉ không lương',     icon: '💸', cls: 'bg-red-100 text-red-700',        hint: 'Nghỉ không hưởng lương — không tính vào quota phép năm.' },
   compensatory:  { label: 'Nghỉ bù',              icon: '🔄', cls: 'bg-amber-100 text-amber-700',    hint: 'Nghỉ bù cho những ngày làm thêm / làm ngày lễ trước đó.' },
   holiday:       { label: 'Nghỉ lễ',              icon: '🎉', cls: 'bg-purple-100 text-purple-700',  hint: 'Ngày nghỉ lễ theo quy định nhà nước.' },
-  half_day_am:   { label: 'Nghỉ nửa ngày (sáng)', icon: '🌅', cls: 'bg-sky-100 text-sky-700',        hint: 'Nghỉ buổi sáng (0.5 ngày) — chỉ áp dụng cho 1 ngày duy nhất.' },
-  half_day_pm:   { label: 'Nghỉ nửa ngày (chiều)',icon: '🌆', cls: 'bg-indigo-100 text-indigo-700',  hint: 'Nghỉ buổi chiều (0.5 ngày) — chỉ áp dụng cho 1 ngày duy nhất.' },
+  half_day_am:   { label: 'Nghỉ nửa ngày (sáng)', icon: '🌅', cls: 'bg-sky-100 text-sky-700',        hint: 'Nghỉ buổi sáng (0.5 ngày) — tính 0.5 ngày vào phép năm, chỉ áp dụng cho 1 ngày duy nhất.' },
+  half_day_pm:   { label: 'Nghỉ nửa ngày (chiều)',icon: '🌆', cls: 'bg-indigo-100 text-indigo-700',  hint: 'Nghỉ buổi chiều (0.5 ngày) — tính 0.5 ngày vào phép năm, chỉ áp dụng cho 1 ngày duy nhất.' },
+  half_day_unpaid_am: { label: 'Nghỉ nửa ngày không lương (sáng)',  icon: '💸', cls: 'bg-red-100 text-red-700', hint: 'Nghỉ buổi sáng không hưởng lương (0.5 ngày) — không tính vào phép năm, chỉ áp dụng cho 1 ngày duy nhất.' },
+  half_day_unpaid_pm: { label: 'Nghỉ nửa ngày không lương (chiều)', icon: '💸', cls: 'bg-red-100 text-red-700', hint: 'Nghỉ buổi chiều không hưởng lương (0.5 ngày) — không tính vào phép năm, chỉ áp dụng cho 1 ngày duy nhất.' },
 }
 
 const LEAVE_STATUS_CONFIG = {
@@ -28639,6 +28650,8 @@ function renderLeaveTable(data) {
     if (r.leave_type === 'half_day_am' || r.leave_type === 'half_day_pm') {
       // Nửa ngày: luôn tính 0.5 ngày vào phép năm
       sickLeaveBadge = `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-medium mt-1" style="background:#ede9fe;color:#5b21b6;border:1px solid #ddd6fe;font-size:10px" title="Nghỉ nửa ngày: tính 0.5 ngày vào quota phép năm">🌗 0.5 ngày phép</span>`
+    } else if (r.leave_type === 'half_day_unpaid_am' || r.leave_type === 'half_day_unpaid_pm') {
+      sickLeaveBadge = `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-medium mt-1" style="background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;font-size:10px" title="Nghỉ nửa ngày không lương: không trừ phép năm">💸 0.5 ngày không lương</span>`
     } else if (r.leave_type === 'sick_leave') {
       if (r.total_days <= 3) {
         sickLeaveBadge = `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-medium mt-1" style="background:#fff7ed;color:#c2410c;border:1px solid #fed7aa;font-size:10px" title="Nghỉ ốm ≤ 3 ngày: tính trừ vào quota phép năm">📋 Tính phép năm</span>`
@@ -28718,7 +28731,7 @@ function renderLeaveTable(data) {
     let daysColor, daysBg
     if (r.leave_type === 'sick_leave' && r.total_days > 3) {
       daysColor = '#15803d'; daysBg = '#f0fdf4'   // green = miễn trừ
-    } else if (r.leave_type === 'half_day_am' || r.leave_type === 'half_day_pm') {
+    } else if (isHalfDayType(r.leave_type)) {
       daysColor = '#5b21b6'; daysBg = '#ede9fe'   // purple = nửa ngày phép
     } else {
       daysColor = r.total_days >= 5 ? '#ef4444' : r.total_days >= 3 ? '#f59e0b' : '#00A651'
@@ -28918,7 +28931,7 @@ function calcLeaveDays() {
   const leaveType  = $('leaveTypeSelect')?.value
   const startDate  = $('leaveStartDate')?.value
   // Half-day: end luôn = start (đồng bộ khi user đổi ngày)
-  if ((leaveType === 'half_day_am' || leaveType === 'half_day_pm') && startDate) {
+  if ((isHalfDayType(leaveType)) && startDate) {
     if ($('leaveEndDate')) $('leaveEndDate').value = startDate
   }
   const endDate    = $('leaveEndDate')?.value || startDate
@@ -28932,7 +28945,7 @@ function calcLeaveDays() {
 
   let days = 0
   let weekendNote = ''
-  if (leaveType === 'half_day_am' || leaveType === 'half_day_pm') {
+  if (isHalfDayType(leaveType)) {
     days = 0.5
   } else {
     const start    = new Date(startDate + 'T00:00:00')
@@ -28986,7 +28999,7 @@ function onLeaveTypeChange() {
   }
 
   // Half-day: chỉ 1 ngày, ẩn end date
-  if (leaveType === 'half_day_am' || leaveType === 'half_day_pm') {
+  if (isHalfDayType(leaveType)) {
     endGroup?.classList.add('hidden')
     if ($('leaveEndDate')) $('leaveEndDate').value = $('leaveStartDate')?.value || ''
   } else {
@@ -29065,19 +29078,20 @@ async function submitLeaveRequest() {
   if (!startDate) { toast('Vui lòng chọn ngày bắt đầu', 'error'); return }
 
   // Half-day: đảm bảo end_date = start_date trước khi gửi
-  const finalEndDate = (leaveType === 'half_day_am' || leaveType === 'half_day_pm') ? startDate : endDate
+  const finalEndDate = (isHalfDayType(leaveType)) ? startDate : endDate
   const payload = { leave_type: leaveType, start_date: startDate, end_date: finalEndDate, reason }
 
   try {
     if (id) {
-      await api(`/leave-requests/${id}`, { method: 'PUT', data: payload })
+      const res = await api(`/leave-requests/${id}`, { method: 'PUT', data: payload })
+      if (res?.error) { toast('🚫 ' + res.error, 'error'); return }
       toast('✅ Đã cập nhật đơn xin nghỉ', 'success')
     } else {
       const res = await api('/leave-requests', { method: 'POST', data: payload })
       if (res.error) {
         // Lỗi quota phép năm
         if (res.remaining !== undefined) {
-          toast(`🚫 Không đủ ngày phép năm! Còn lại: ${res.remaining} ngày, yêu cầu: ${res.requested} ngày`, 'error')
+          toast('🚫 ' + res.error, 'error')
         } else {
           toast('Lỗi: ' + res.error, 'error')
         }
@@ -29088,7 +29102,7 @@ async function submitLeaveRequest() {
     closeLeaveModal()
     loadLeaveRequests()
   } catch (e) {
-    toast('Lỗi: ' + (e.message || e), 'error')
+    toast('Lỗi: ' + (e.response?.data?.error || e.message || e), 'error')
   }
 }
 
