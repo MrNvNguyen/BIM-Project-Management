@@ -665,7 +665,9 @@ function emailTemplates(type: string, data: Record<string, any>): { subject: str
         annual_leave: '🌴 Nghỉ phép năm', sick_leave: '🤒 Nghỉ ốm',
         unpaid_leave: '💸 Nghỉ không lương', compensatory: '🔄 Nghỉ bù',
         holiday: '🎉 Nghỉ lễ', half_day_am: '🌅 Nghỉ nửa ngày (sáng)',
-        half_day_pm: '🌆 Nghỉ nửa ngày (chiều)'
+        half_day_pm: '🌆 Nghỉ nửa ngày (chiều)',
+        half_day_unpaid_am: '💸 Nghỉ nửa ngày không lương (sáng)',
+        half_day_unpaid_pm: '💸 Nghỉ nửa ngày không lương (chiều)'
       }
       const leaveLabel = leaveTypeLabels[data.leaveType] || data.leaveType
       const metaItems = [
@@ -698,7 +700,9 @@ function emailTemplates(type: string, data: Record<string, any>): { subject: str
         annual_leave: '🌴 Nghỉ phép năm', sick_leave: '🤒 Nghỉ ốm',
         unpaid_leave: '💸 Nghỉ không lương', compensatory: '🔄 Nghỉ bù',
         holiday: '🎉 Nghỉ lễ', half_day_am: '🌅 Nghỉ nửa ngày (sáng)',
-        half_day_pm: '🌆 Nghỉ nửa ngày (chiều)'
+        half_day_pm: '🌆 Nghỉ nửa ngày (chiều)',
+        half_day_unpaid_am: '💸 Nghỉ nửa ngày không lương (sáng)',
+        half_day_unpaid_pm: '💸 Nghỉ nửa ngày không lương (chiều)'
       }
       const isApproved = data.status === 'approved'
       const leaveLabel = leaveTypeLabels[data.leaveType] || data.leaveType
@@ -4118,7 +4122,7 @@ app.get('/api/timesheets/summary', authMiddleware, async (c) => {
         COUNT(DISTINCT ts.project_id)         AS project_count,
         SUM(CASE 
           WHEN ts.day_type IN ('work', 'business_trip') THEN 1 
-          WHEN ts.day_type IN ('half_day_am', 'half_day_pm') THEN 0.5 
+          WHEN ts.day_type IN ('half_day_am', 'half_day_pm', 'half_day_unpaid_am', 'half_day_unpaid_pm') THEN 0.5 
           ELSE 0 
         END) AS working_days
       FROM timesheets ts
@@ -4290,7 +4294,7 @@ app.get('/api/timesheet-dashboard/:month/:year', authMiddleware, adminOnly, asyn
         SUM(regular_hours + IFNULL(overtime_hours, 0)) AS total_hours,
         SUM(CASE 
           WHEN day_type IN ('work', 'business_trip') THEN 1 
-          WHEN day_type IN ('half_day_am', 'half_day_pm') THEN 0.5 
+          WHEN day_type IN ('half_day_am', 'half_day_pm', 'half_day_unpaid_am', 'half_day_unpaid_pm') THEN 0.5 
           ELSE 0 
         END) AS working_days,
         COUNT(DISTINCT user_id)         AS active_members,
@@ -4307,7 +4311,7 @@ app.get('/api/timesheet-dashboard/:month/:year', authMiddleware, adminOnly, asyn
         SUM(ts.regular_hours + IFNULL(ts.overtime_hours, 0)) AS total_hours,
         SUM(CASE 
           WHEN ts.day_type IN ('work', 'business_trip') THEN 1 
-          WHEN ts.day_type IN ('half_day_am', 'half_day_pm') THEN 0.5 
+          WHEN ts.day_type IN ('half_day_am', 'half_day_pm', 'half_day_unpaid_am', 'half_day_unpaid_pm') THEN 0.5 
           ELSE 0 
         END) AS working_days
       FROM timesheets ts
@@ -4665,8 +4669,12 @@ app.post('/api/timesheets/bulk-import', authMiddleware, adminOnly, async (c) => 
 })
 
 // ── Giới hạn giờ HC / ngày (8h), trừ nghỉ phép / nửa ngày ──────────────────
-const TS_WORK_LIKE_TYPES = ['work', 'half_day_am', 'half_day_pm', 'business_trip'] as const
-const TS_HALF_DAY_TYPES = ['half_day_am', 'half_day_pm'] as const
+const TS_WORK_LIKE_TYPES = ['work', 'half_day_am', 'half_day_pm', 'half_day_unpaid_am', 'half_day_unpaid_pm', 'business_trip'] as const
+const TS_HALF_DAY_TYPES = ['half_day_am', 'half_day_pm', 'half_day_unpaid_am', 'half_day_unpaid_pm'] as const
+/** Nghỉ nửa ngày (tính phép hoặc không lương): vẫn khai công buổi còn lại, tối đa 4h HC. */
+function isHalfDayType(t: unknown): boolean {
+  return (TS_HALF_DAY_TYPES as readonly string[]).includes(String(t || ''))
+}
 /** Trần OT / ngày (sau khi đã đủ HC). Tránh lách bằng OT vô hạn. */
 const TS_MAX_OT_PER_DAY = 8
 
@@ -4742,7 +4750,7 @@ async function getTimesheetDayBudget(
       AND status IN ('pending', 'approved')
       AND start_date <= ?
       AND end_date >= ?
-    ORDER BY CASE WHEN leave_type IN ('half_day_am','half_day_pm') THEN 1 ELSE 0 END ASC
+    ORDER BY CASE WHEN leave_type IN ('half_day_am','half_day_pm','half_day_unpaid_am','half_day_unpaid_pm') THEN 1 ELSE 0 END ASC
   `).bind(userId, workDate, workDate).all()
 
   for (const lr of (leaves.results || []) as any[]) {
@@ -4801,7 +4809,7 @@ async function getTimesheetDayBudget(
     FROM timesheets
     WHERE user_id = ? AND work_date = ?
       AND project_id IS NOT NULL
-      AND day_type IN ('work','half_day_am','half_day_pm','business_trip')
+      AND day_type IN ('work','half_day_am','half_day_pm','half_day_unpaid_am','half_day_unpaid_pm','business_trip')
   `
   const usedParams: any[] = [userId, workDate]
   if (opts.excludeTimesheetId) {
@@ -5017,8 +5025,8 @@ async function createTimesheetRecord(db: D1Database, user: any, data: any): Prom
     const day_type = data.day_type || 'work'
     const category_id = data.category_id || null
     // half_day types still count as work (require project), just with reduced hours
-    const isLeaveDay = !['work','half_day_am','half_day_pm','business_trip'].includes(day_type)
-    const isHalfDay  = day_type === 'half_day_am' || day_type === 'half_day_pm'
+    const isLeaveDay = !['work','half_day_am','half_day_pm','half_day_unpaid_am','half_day_unpaid_pm','business_trip'].includes(day_type)
+    const isHalfDay  = isHalfDayType(day_type)
     // task_entries: array of {task_id, regular_hours, overtime_hours} for multi-task mode
     const taskEntries: Array<{task_id: number|null, regular_hours: number, overtime_hours: number}> = data.task_entries || []
     const isMultiTask = taskEntries.length > 0
@@ -5199,7 +5207,7 @@ app.put('/api/timesheets/:id', authMiddleware, async (c) => {
     const { project_id, task_id, work_date, regular_hours, overtime_hours, description, status } = data
     const day_type = data.day_type
     const category_id_put = data.category_id !== undefined ? (data.category_id || null) : undefined
-    const isLeaveDay = day_type && !['work','half_day_am','half_day_pm','business_trip'].includes(day_type)
+    const isLeaveDay = day_type && !['work','half_day_am','half_day_pm','half_day_unpaid_am','half_day_unpaid_pm','business_trip'].includes(day_type)
     const taskEntries: Array<{task_id: number|null, regular_hours: number, overtime_hours: number}> = data.task_entries || []
     const isMultiTask = taskEntries.length > 0
     const updates: string[] = []
@@ -5275,7 +5283,7 @@ app.put('/api/timesheets/:id', authMiddleware, async (c) => {
 
       // === Validate nghỉ phép + HC/OT khi sửa nội dung công việc ===
       const effectiveDayType = day_type !== undefined ? day_type : (ts.day_type || 'work')
-      const effectiveIsLeave = !['work','half_day_am','half_day_pm','business_trip'].includes(effectiveDayType)
+      const effectiveIsLeave = !['work','half_day_am','half_day_pm','half_day_unpaid_am','half_day_unpaid_pm','business_trip'].includes(effectiveDayType)
       if (!effectiveIsLeave) {
         const effectiveDate = work_date !== undefined ? work_date : ts.work_date
         const effectiveReg = isMultiTask
@@ -12267,7 +12275,7 @@ app.get('/api/analytics/team-productivity', authMiddleware, adminOnly, async (c)
         SUM(ts.regular_hours + ts.overtime_hours) as hours,
         SUM(CASE 
           WHEN ts.day_type IN ('work', 'business_trip') THEN 1 
-          WHEN ts.day_type IN ('half_day_am', 'half_day_pm') THEN 0.5 
+          WHEN ts.day_type IN ('half_day_am', 'half_day_pm', 'half_day_unpaid_am', 'half_day_unpaid_pm') THEN 0.5 
           ELSE 0 
         END) as days
       FROM users u
@@ -13308,7 +13316,7 @@ app.get('/api/analytics/timesheet', authMiddleware, adminOnly, async (c) => {
         SUM(ts.overtime_hours) as overtime_hours,
         SUM(CASE 
           WHEN ts.day_type IN ('work', 'business_trip') THEN 1 
-          WHEN ts.day_type IN ('half_day_am', 'half_day_pm') THEN 0.5 
+          WHEN ts.day_type IN ('half_day_am', 'half_day_pm', 'half_day_unpaid_am', 'half_day_unpaid_pm') THEN 0.5 
           ELSE 0 
         END) as days_worked,
         COUNT(DISTINCT ts.project_id) as projects
@@ -13362,7 +13370,7 @@ app.get('/api/analytics/timesheet', authMiddleware, adminOnly, async (c) => {
         SUM(th.hours)                                  AS ts_actual_hours,
         SUM(CASE 
           WHEN th.day_type IN ('work', 'business_trip') THEN 1 
-          WHEN th.day_type IN ('half_day_am', 'half_day_pm') THEN 0.5 
+          WHEN th.day_type IN ('half_day_am', 'half_day_pm', 'half_day_unpaid_am', 'half_day_unpaid_pm') THEN 0.5 
           ELSE 0 
         END)                                           AS days_logged,
         COUNT(DISTINCT th.user_id)                     AS members_logged,
@@ -17588,7 +17596,7 @@ app.get('/index.html', serveStatic({ path: './index.html' }))
 
 // Helper: tính số ngày nghỉ (không tính thứ 7, CN)
 function countLeaveDays(startDate: string, endDate: string, leaveType: string): number {
-  if (leaveType === 'half_day_am' || leaveType === 'half_day_pm') return 0.5
+  if (isHalfDayType(leaveType)) return 0.5
   // Use T00:00:00 to parse as local time, avoid UTC offset shifting the date
   const start = new Date(startDate + 'T00:00:00')
   const end   = new Date(endDate   + 'T00:00:00')
@@ -17605,7 +17613,7 @@ function countLeaveDays(startDate: string, endDate: string, leaveType: string): 
 
 // Helper: expand leave request thành mảng các ngày ISO (chỉ bỏ CN)
 function expandLeaveDates(startDate: string, endDate: string, leaveType: string): string[] {
-  if (leaveType === 'half_day_am' || leaveType === 'half_day_pm') return [startDate]
+  if (isHalfDayType(leaveType)) return [startDate]
   const dates: string[] = []
   const start = new Date(startDate + 'T00:00:00')
   const end   = new Date(endDate   + 'T00:00:00')
@@ -17733,6 +17741,67 @@ async function recalcUsedDays(db: D1Database, userId: number, year: number) {
   return used
 }
 
+// Loại đơn trừ vào quota phép năm:
+//   annual_leave          → luôn tính
+//   half_day_am/pm        → tính 0.5 ngày
+//   sick_leave ≤ 3 ngày   → tính; > 3 ngày được miễn trừ
+//   half_day_unpaid_am/pm, unpaid_leave… → không tính
+function leaveAffectsQuota(leaveType: string, totalDays: number): boolean {
+  return leaveType === 'annual_leave' || leaveType === 'half_day_am' || leaveType === 'half_day_pm' ||
+    (leaveType === 'sick_leave' && totalDays <= 3)
+}
+
+// Kiểm tra đơn có vượt số phép còn lại không. Tính cả đơn đang chờ duyệt (includePending) để
+// không lách được bằng cách gửi nhiều đơn liên tiếp khi chưa đơn nào được duyệt.
+async function checkLeaveQuota(
+  db: D1Database,
+  opts: { userId: number; leaveType: string; startDate: string; totalDays: number; excludeId?: number; includePending?: boolean },
+): Promise<{ error: string; remaining: number; requested: number } | null> {
+  const { userId, leaveType, startDate, totalDays } = opts
+  if (!leaveAffectsQuota(leaveType, totalDays)) return null
+  const year = new Date(startDate).getFullYear()
+  const cfg = await db.prepare(
+    `SELECT value FROM system_config WHERE key = 'annual_leave_default_days'`
+  ).first() as any
+  const defaultDays = cfg ? parseFloat(cfg.value) || 12 : 12
+  await ensureLeaveBalance(db, userId, year, defaultDays)
+  await recalcUsedDays(db, userId, year)
+  const balance = await db.prepare(
+    `SELECT total_days FROM leave_balances WHERE user_id = ? AND year = ?`
+  ).bind(userId, year).first() as any
+  if (!balance) return null
+  const { start, endExclusive } = yearDateRange(year)
+  const statuses = opts.includePending === false ? `('approved')` : `('approved','pending')`
+  const row = await db.prepare(`
+    SELECT COALESCE(SUM(total_days), 0) AS committed
+    FROM leave_requests
+    WHERE user_id = ?
+      AND id != ?
+      AND (
+        leave_type IN ('annual_leave','half_day_am','half_day_pm')
+        OR (leave_type = 'sick_leave' AND total_days <= 3)
+      )
+      AND status IN ${statuses}
+      AND start_date >= ? AND start_date < ?
+  `).bind(userId, opts.excludeId || 0, start, endExclusive).first() as any
+  const remaining = parseFloat((Number(balance.total_days) - Number(row?.committed || 0)).toFixed(1))
+  if (totalDays <= remaining) return null
+  const typeLabel = leaveType === 'sick_leave' ? 'Nghỉ ốm ngắn (≤3 ngày)'
+    : leaveType === 'annual_leave' ? 'Nghỉ phép năm' : 'Nghỉ nửa ngày'
+  const shown = Math.max(0, remaining)
+  const alt = leaveType === 'annual_leave' ? 'Nghỉ không lương'
+    : leaveType === 'sick_leave' ? 'Nghỉ không lương' : 'Nghỉ nửa ngày không lương'
+  const pendingNote = opts.includePending === false ? '' : ' (đã trừ các đơn đang chờ duyệt)'
+  return {
+    error: `Không đủ ngày phép năm. ${typeLabel} tính vào quota. Còn lại: ${shown} ngày${pendingNote}, bạn đang yêu cầu: ${totalDays} ngày. Hãy chọn "${alt}".`,
+    remaining: shown,
+    requested: totalDays,
+  }
+}
+
+const LEAVE_TYPES = ['annual_leave', 'sick_leave', 'unpaid_leave', 'compensatory', 'holiday',
+  'half_day_am', 'half_day_pm', 'half_day_unpaid_am', 'half_day_unpaid_pm']
+
 // POST /api/leave-requests — tạo đơn xin nghỉ
 app.post('/api/leave-requests', authMiddleware, async (c) => {
   try {
@@ -17752,42 +17821,13 @@ app.post('/api/leave-requests', authMiddleware, async (c) => {
       return c.json({ error: 'Khoảng thời gian nghỉ không hợp lệ (0 ngày làm việc)' }, 400)
     }
 
-    // ── Kiểm tra quota nếu loại nghỉ ảnh hưởng phép năm ────────────────────
-    // Quy tắc:
-    //   annual_leave          → luôn tính vào quota
-    //   half_day_am/pm        → tính 0.5 ngày vào quota
-    //   sick_leave ≤ 3 ngày   → tính vào quota
-    //   sick_leave > 3 ngày   → miễn trừ, không trừ quota
-    const isHalfDay = leave_type === 'half_day_am' || leave_type === 'half_day_pm'
-    const isSickLeaveShort = leave_type === 'sick_leave' && totalDays <= 3
-    if (leave_type === 'annual_leave' || isHalfDay || isSickLeaveShort) {
-      const year = new Date(start_date).getFullYear()
-      const cfg  = await db.prepare(
-        `SELECT value FROM system_config WHERE key = 'annual_leave_default_days'`
-      ).first() as any
-      const defaultDays = cfg ? parseFloat(cfg.value) || 12 : 12
-
-      await ensureLeaveBalance(db, user.id, year, defaultDays)
-      await recalcUsedDays(db, user.id, year)
-
-      const balance = await db.prepare(
-        `SELECT total_days, used_days FROM leave_balances WHERE user_id = ? AND year = ?`
-      ).bind(user.id, year).first() as any
-
-      if (balance) {
-        const remaining = parseFloat((balance.total_days - balance.used_days).toFixed(1))
-        if (totalDays > remaining) {
-          const typeLabel = leave_type === 'sick_leave' ? 'Nghỉ ốm ngắn (≤3 ngày)'
-            : (leave_type === 'half_day_am' || leave_type === 'half_day_pm') ? 'Nghỉ nửa ngày'
-            : 'Nghỉ phép năm'
-          return c.json({
-            error: `Không đủ ngày phép năm. ${typeLabel} tính vào quota. Còn lại: ${remaining} ngày, bạn đang yêu cầu: ${totalDays} ngày`,
-            remaining,
-            requested: totalDays,
-          }, 422)
-        }
-      }
+    if (!LEAVE_TYPES.includes(leave_type)) {
+      return c.json({ error: 'Loại nghỉ không hợp lệ' }, 400)
     }
+
+    // ── Kiểm tra quota nếu loại nghỉ ảnh hưởng phép năm (kể cả nửa ngày) ────
+    const quotaError = await checkLeaveQuota(db, { userId: user.id, leaveType: leave_type, startDate: start_date, totalDays })
+    if (quotaError) return c.json(quotaError, 422)
 
     // Kiểm tra trùng đơn chưa xử lý
     const overlap = await db.prepare(`
@@ -17815,7 +17855,9 @@ app.post('/api/leave-requests', authMiddleware, async (c) => {
       annual_leave: 'Nghỉ phép năm', sick_leave: 'Nghỉ ốm',
       unpaid_leave: 'Nghỉ không lương', compensatory: 'Nghỉ bù',
       holiday: 'Nghỉ lễ', half_day_am: 'Nghỉ nửa ngày (sáng)',
-      half_day_pm: 'Nghỉ nửa ngày (chiều)'
+      half_day_pm: 'Nghỉ nửa ngày (chiều)',
+      half_day_unpaid_am: 'Nghỉ nửa ngày không lương (sáng)',
+      half_day_unpaid_pm: 'Nghỉ nửa ngày không lương (chiều)'
     }
 
     for (const admin of (admins.results as any[])) {
@@ -17883,11 +17925,31 @@ app.put('/api/leave-requests/:id', authMiddleware, async (c) => {
     const effectiveType = leave_type || leave.leave_type
     const totalDays = countLeaveDays(effectiveStartDate, effectiveEndDate, effectiveType)
 
+    if (!LEAVE_TYPES.includes(effectiveType)) {
+      return c.json({ error: 'Loại nghỉ không hợp lệ' }, 400)
+    }
+    if (totalDays <= 0) {
+      return c.json({ error: 'Khoảng thời gian nghỉ không hợp lệ (0 ngày làm việc)' }, 400)
+    }
+    // Sửa đơn cũng phải qua kiểm tra quota (không đổi được đơn không lương thành đơn tính phép khi đã hết phép)
+    const quotaError = await checkLeaveQuota(db, {
+      userId: leave.user_id, leaveType: effectiveType, startDate: effectiveStartDate, totalDays, excludeId: id,
+    })
+    if (quotaError) return c.json(quotaError, 422)
+
     await db.prepare(`
       UPDATE leave_requests
       SET leave_type = ?, start_date = ?, end_date = ?, total_days = ?, reason = ?, updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
     `).bind(effectiveType, effectiveStartDate, effectiveEndDate, totalDays, reason ?? leave.reason, id).run()
+
+    // Đơn đã duyệt được admin sửa → số phép đã dùng phải tính lại
+    if (leave.status === 'approved') {
+      for (const y of new Set([new Date(leave.start_date).getFullYear(), new Date(effectiveStartDate).getFullYear()])) {
+        await ensureLeaveBalance(db, leave.user_id, y)
+        await recalcUsedDays(db, leave.user_id, y)
+      }
+    }
 
     return c.json({ success: true, total_days: totalDays })
   } catch (e: any) {
@@ -17916,6 +17978,20 @@ app.post('/api/leave-requests/:id/review', authMiddleware, adminOnly, async (c) 
     if (!leave) return c.json({ error: 'Không tìm thấy đơn xin nghỉ' }, 404)
     if (leave.status !== 'pending') return c.json({ error: 'Đơn này đã được xử lý rồi' }, 400)
 
+    // Duyệt đơn tính phép khi nhân viên đã hết phép → chặn (so với các đơn đã duyệt)
+    if (status === 'approved') {
+      const quotaError = await checkLeaveQuota(db, {
+        userId: leave.user_id, leaveType: leave.leave_type, startDate: leave.start_date,
+        totalDays: Number(leave.total_days) || 0, excludeId: id, includePending: false,
+      })
+      if (quotaError) {
+        return c.json({
+          ...quotaError,
+          error: `Không duyệt được: nhân viên không đủ ngày phép năm (còn ${quotaError.remaining} ngày, đơn cần ${quotaError.requested} ngày). Hãy từ chối để nhân viên gửi lại đơn không lương.`,
+        }, 422)
+      }
+    }
+
     // Cập nhật trạng thái
     await db.prepare(`
       UPDATE leave_requests
@@ -17927,10 +18003,7 @@ app.post('/api/leave-requests/:id/review', authMiddleware, adminOnly, async (c) 
     let autoCreatedDates: string[] = []
     // Loại đơn ảnh hưởng quota phép năm:
     //   annual_leave, half_day_am/pm, sick_leave ≤ 3 ngày
-    const affectsQuota = leave.leave_type === 'annual_leave' ||
-      leave.leave_type === 'half_day_am' ||
-      leave.leave_type === 'half_day_pm' ||
-      (leave.leave_type === 'sick_leave' && leave.total_days <= 3)
+    const affectsQuota = leaveAffectsQuota(leave.leave_type, leave.total_days)
 
     if (status === 'approved') {
       // Cập nhật used_days khi duyệt
@@ -17948,7 +18021,9 @@ app.post('/api/leave-requests/:id/review', authMiddleware, adminOnly, async (c) 
           leave.leave_type === 'compensatory' ? 'Nghỉ bù' :
           leave.leave_type === 'holiday' ? 'Nghỉ lễ' :
           leave.leave_type === 'half_day_am' ? 'Nghỉ nửa ngày (sáng)' :
-          leave.leave_type === 'half_day_pm' ? 'Nghỉ nửa ngày (chiều)' : 'Ngày nghỉ'
+          leave.leave_type === 'half_day_pm' ? 'Nghỉ nửa ngày (chiều)' :
+          leave.leave_type === 'half_day_unpaid_am' ? 'Nghỉ nửa ngày không lương (sáng)' :
+          leave.leave_type === 'half_day_unpaid_pm' ? 'Nghỉ nửa ngày không lương (chiều)' : 'Ngày nghỉ'
         } — Đã được phê duyệt`
 
       const existingRows = dates.length > 0
@@ -18018,7 +18093,9 @@ app.post('/api/leave-requests/:id/review', authMiddleware, adminOnly, async (c) 
       annual_leave: 'Nghỉ phép năm', sick_leave: 'Nghỉ ốm',
       unpaid_leave: 'Nghỉ không lương', compensatory: 'Nghỉ bù',
       holiday: 'Nghỉ lễ', half_day_am: 'Nghỉ nửa ngày (sáng)',
-      half_day_pm: 'Nghỉ nửa ngày (chiều)'
+      half_day_pm: 'Nghỉ nửa ngày (chiều)',
+      half_day_unpaid_am: 'Nghỉ nửa ngày không lương (sáng)',
+      half_day_unpaid_pm: 'Nghỉ nửa ngày không lương (chiều)'
     }
     await db.prepare(`
       INSERT INTO notifications (user_id, title, message, type, related_type, related_id)

@@ -116,6 +116,7 @@ export function sortUsersByJoinDate<T extends { join_date?: string | null; full_
  * Tổng hợp timesheet theo từng user trong tháng, chống đếm trùng ngày (khi 1 ngày chấm nhiều dự án):
  * - Mỗi work_date của 1 user chỉ tính tối đa 1 lần cho unpaid_leave / annual_leave / sick_leave / business_trip.
  * - Nếu trong cùng ngày vừa có dòng đi làm (`work`/`business_trip`) vừa có `unpaid_leave`, ưu tiên đi làm.
+ * - `half_day_unpaid_am` / `half_day_unpaid_pm`: mỗi buổi tính 0.5 ngày không lương.
  * - `overtime_hours` cộng dồn tất cả các dòng, làm tròn 2 chữ số thập phân.
  */
 export function aggregatePayrollTimesheets(rows: PayrollTimesheetRow[]): Map<number, PayrollUserTimesheetSummary> {
@@ -154,6 +155,11 @@ export function aggregatePayrollTimesheets(rows: PayrollTimesheetRow[]): Map<num
           if (types.has('unpaid_leave')) unpaid += 1
           else if (types.has('annual_leave')) annual += 1
           else if (types.has('sick_leave')) sick += 1
+        }
+        // Nghỉ nửa ngày không lương: 0.5 ngày mỗi buổi, kể cả khi buổi còn lại có đi làm
+        if (!types.has('unpaid_leave')) {
+          if (types.has('half_day_unpaid_am')) unpaid += 0.5
+          if (types.has('half_day_unpaid_pm')) unpaid += 0.5
         }
       }
     }

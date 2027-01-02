@@ -42,6 +42,18 @@ describe('sortUsersByJoinDate', () => {
 })
 
 describe('aggregatePayrollTimesheets', () => {
+  it('counts half-day unpaid leave as 0.5 day even when the other half is worked', () => {
+    const m = aggregatePayrollTimesheets([
+      { user_id: 1, work_date: '2026-10-02', day_type: 'half_day_unpaid_am', overtime_hours: 0 },
+      { user_id: 1, work_date: '2026-10-02', day_type: 'work', overtime_hours: 0 },
+      { user_id: 1, work_date: '2026-10-03', day_type: 'half_day_unpaid_am', overtime_hours: 0 },
+      { user_id: 1, work_date: '2026-10-03', day_type: 'half_day_unpaid_pm', overtime_hours: 0 },
+      { user_id: 1, work_date: '2026-10-05', day_type: 'half_day_am', overtime_hours: 0 },
+      { user_id: 1, work_date: '2026-10-06', day_type: 'unpaid_leave', overtime_hours: 0 },
+    ])
+    expect(m.get(1)?.unpaid_leave_days).toBe(2.5)
+  })
+
   it('deduplicates same-day entries and sums overtime', () => {
     const m = aggregatePayrollTimesheets([
       { user_id: 1, work_date: '2026-10-02', day_type: 'business_trip', overtime_hours: 2 },
